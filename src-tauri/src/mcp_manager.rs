@@ -1,7 +1,7 @@
 use crate::paths::expand_tilde;
 use crate::text::truncate_utf8;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -86,7 +86,10 @@ fn resolve_command_for_os(cmd: &str) -> String {
     #[cfg(windows)]
     {
         let lower = cmd.to_ascii_lowercase();
-        if matches!(lower.as_str(), "npx" | "npm" | "uvx" | "node" | "pnpm" | "yarn") {
+        if matches!(
+            lower.as_str(),
+            "npx" | "npm" | "uvx" | "node" | "pnpm" | "yarn"
+        ) {
             if lower != "node" {
                 return format!("{cmd}.cmd");
             }
@@ -156,7 +159,11 @@ fn terminate_child(mut child: Child) {
     }
 }
 
-fn stdio_send_notification(conn: &mut StdioConnection, method: &str, params: Value) -> Result<(), String> {
+fn stdio_send_notification(
+    conn: &mut StdioConnection,
+    method: &str,
+    params: Value,
+) -> Result<(), String> {
     let msg = json!({
         "jsonrpc": "2.0",
         "method": method,
@@ -194,7 +201,10 @@ fn stdio_request(conn: &mut StdioConnection, method: &str, params: Value) -> Res
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err(format!("MCP request '{method}' timed out after {}s", REQUEST_TIMEOUT.as_secs()));
+            return Err(format!(
+                "MCP request '{method}' timed out after {}s",
+                REQUEST_TIMEOUT.as_secs()
+            ));
         }
         let val = conn
             .responses
@@ -317,10 +327,10 @@ fn http_post_json_rpc(
 
     for line in headers_part.lines() {
         let lower = line.to_ascii_lowercase();
-        if lower.starts_with("mcp-session-id:") {
-            if let Some((_, val)) = line.split_once(':') {
-                conn.session_id = Some(val.trim().to_string());
-            }
+        if lower.starts_with("mcp-session-id:")
+            && let Some((_, val)) = line.split_once(':')
+        {
+            conn.session_id = Some(val.trim().to_string());
         }
     }
 
@@ -342,7 +352,11 @@ fn send_request(conn: &mut McpTransportConn, method: &str, params: Value) -> Res
     }
 }
 
-fn send_notification(conn: &mut McpTransportConn, method: &str, params: Value) -> Result<(), String> {
+fn send_notification(
+    conn: &mut McpTransportConn,
+    method: &str,
+    params: Value,
+) -> Result<(), String> {
     match conn {
         McpTransportConn::Stdio(stdio) => stdio_send_notification(stdio, method, params),
         McpTransportConn::Http(http) => {
@@ -352,7 +366,12 @@ fn send_notification(conn: &mut McpTransportConn, method: &str, params: Value) -
     }
 }
 
-fn parse_tools_list(server_id: &str, server_name: &str, slug: &str, result: &Value) -> Vec<McpToolInfo> {
+fn parse_tools_list(
+    server_id: &str,
+    server_name: &str,
+    slug: &str,
+    result: &Value,
+) -> Vec<McpToolInfo> {
     let Some(arr) = result.get("tools").and_then(|v| v.as_array()) else {
         return Vec::new();
     };
@@ -401,10 +420,13 @@ pub fn disconnect_all_internal(state: &Arc<Mutex<McpState>>) {
 pub fn disconnect_one_internal(state: &Arc<Mutex<McpState>>, id: &str) {
     let child = {
         let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-        guard.servers.remove(id).and_then(|server| match server.conn {
-            McpTransportConn::Stdio(stdio) => Some(stdio.child),
-            McpTransportConn::Http(_) => None,
-        })
+        guard
+            .servers
+            .remove(id)
+            .and_then(|server| match server.conn {
+                McpTransportConn::Stdio(stdio) => Some(stdio.child),
+                McpTransportConn::Http(_) => None,
+            })
     };
     if let Some(child) = child {
         terminate_child(child);
@@ -438,11 +460,7 @@ pub async fn mcp_connect(
             if cmd_path.is_empty() {
                 return Err("Stdio MCP command cannot be empty".to_string());
             }
-            let expanded_args: Vec<String> = config
-                .args
-                .iter()
-                .map(|a| expand_tilde(a))
-                .collect();
+            let expanded_args: Vec<String> = config.args.iter().map(|a| expand_tilde(a)).collect();
 
             let mut cmd = Command::new(&cmd_path);
             cmd.args(&expanded_args)
@@ -480,10 +498,10 @@ pub async fn mcp_connect(
                     if trimmed.is_empty() {
                         continue;
                     }
-                    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-                        if tx.send(val).is_err() {
-                            break;
-                        }
+                    if let Ok(val) = serde_json::from_str::<Value>(trimmed)
+                        && tx.send(val).is_err()
+                    {
+                        break;
                     }
                 }
             });
@@ -624,7 +642,8 @@ mod tests {
         let parsed = parse_http_json_rpc_body(json_body).unwrap();
         assert_eq!(parsed["id"], 1);
 
-        let sse_body = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"ok\":true}}\n\n";
+        let sse_body =
+            "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"ok\":true}}\n\n";
         let parsed_sse = parse_http_json_rpc_body(sse_body).unwrap();
         assert_eq!(parsed_sse["id"], 2);
     }
