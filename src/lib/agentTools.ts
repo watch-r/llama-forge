@@ -10,7 +10,7 @@ export type AgentToolDef = ApiToolDef & {
 export const AGENT_TOOLS: AgentToolDef[] = [
   {
     id: "agent__list_dir",
-    label: "List Directory",
+    label: "List folder",
     requiresApproval: false,
     type: "function",
     function: {
@@ -31,7 +31,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   },
   {
     id: "agent__read_file",
-    label: "Read File",
+    label: "Read file",
     requiresApproval: false,
     type: "function",
     function: {
@@ -53,7 +53,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   },
   {
     id: "agent__write_file",
-    label: "Write File",
+    label: "Write file",
     requiresApproval: true,
     type: "function",
     function: {
@@ -79,7 +79,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   },
   {
     id: "agent__move_path",
-    label: "Move / Rename",
+    label: "Move or rename",
     requiresApproval: true,
     type: "function",
     function: {
@@ -105,7 +105,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   },
   {
     id: "agent__delete_file",
-    label: "Delete Path",
+    label: "Delete",
     requiresApproval: true,
     type: "function",
     function: {

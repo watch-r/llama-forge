@@ -86,6 +86,7 @@ type StreamChatParams = {
   tools?: ApiToolDef[];
   signal: AbortSignal;
   onToken: (token: string) => void;
+  onThinking?: (token: string) => void;
 };
 
 type SseToolCallDelta = {
@@ -102,6 +103,7 @@ type SseChunk = {
   choices?: Array<{
     delta?: {
       content?: string | null;
+      reasoning_content?: string | null;
       tool_calls?: SseToolCallDelta[];
     };
     message?: { content?: string | null };
@@ -173,6 +175,7 @@ export async function streamChatCompletion({
   tools,
   signal,
   onToken,
+  onThinking,
 }: StreamChatParams): Promise<{
   content: string;
   metrics: MessageMetrics;
@@ -246,6 +249,10 @@ export async function streamChatCompletion({
     if (typeof delta === "string" && delta.length > 0) {
       content += delta;
       onToken(delta);
+    }
+
+    if (deltaObj?.reasoning_content) {
+      onThinking?.(deltaObj.reasoning_content);
     }
 
     if (Array.isArray(deltaObj?.tool_calls)) {

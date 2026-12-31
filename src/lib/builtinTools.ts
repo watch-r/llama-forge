@@ -9,7 +9,7 @@ export type BuiltinToolDef = ApiToolDef & {
 export const BUILTIN_TOOLS: BuiltinToolDef[] = [
   {
     id: "builtin__current_datetime",
-    label: "Current Date & Time",
+    label: "Current date and time",
     summary: "Returns the local date, time, timezone, and ISO timestamp.",
     type: "function",
     function: {

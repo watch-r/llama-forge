@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { Eye, EyeOff, Plus } from "lucide-react";
 import {
   McpServer,
   McpServerInput,
@@ -6,6 +7,21 @@ import {
   McpTransport,
 } from "../db/mcp";
 import { SelectMenu } from "./SelectMenu";
+import {
+  Button,
+  DeleteButton,
+  Dot,
+  EmptyState,
+  Field,
+  IconButton,
+  inputClass,
+  ListItem,
+  Notice,
+  RowActions,
+  Section,
+  Split,
+  Switch,
+} from "./ui";
 
 type McpManagerProps = {
   servers: McpServer[];
@@ -36,8 +52,8 @@ type DraftState = {
 };
 
 const TRANSPORT_OPTIONS = [
-  { label: "stdio (local process)", value: "stdio" },
-  { label: "http (Streamable HTTP)", value: "http" },
+  { label: "Program on this computer (stdio)", value: "stdio" },
+  { label: "Web address (Streamable HTTP)", value: "http" },
 ];
 
 export function McpManager({
@@ -64,50 +80,45 @@ export function McpManager({
   const [savedBanner, setSavedBanner] = useState(false);
   const [expandedSchemas, setExpandedSchemas] = useState<Record<string, boolean>>({});
 
+  const openServer = (server: McpServer) => {
+    setFormError(null);
+    const authHeader =
+      server.headers.Authorization ?? server.headers.authorization ?? "";
+    const bearerToken = authHeader.toLowerCase().startsWith("bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const extraHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(server.headers)) {
+      if (k.toLowerCase() !== "authorization" || !bearerToken) {
+        extraHeaders[k] = v;
+      }
+    }
+
+    setSelectedId(server.id);
+    setDraft({
+      mode: "edit",
+      id: server.id,
+      name: server.name,
+      transport: server.transport,
+      command: server.command,
+      argsText: JSON.stringify(server.args, null, 2),
+      envText: JSON.stringify(server.env, null, 2),
+      url: server.url,
+      bearerToken,
+      headersText: JSON.stringify(extraHeaders, null, 2),
+      enabled: server.enabled,
+      auto_approve: [...server.auto_approve],
+    });
+  };
+
+  // Keep the draft in step with saved servers, but never replace a new one being written
   useEffect(() => {
     if (draft?.mode === "create") return;
-    const targetId = selectedId ?? servers[0]?.id ?? null;
-    if (!targetId) {
-      setDraft(null);
-      return;
-    }
-    const found = servers.find((s) => s.id === targetId);
-    if (found) {
-      const authHeader =
-        found.headers.Authorization ?? found.headers.authorization ?? "";
-      const bearerToken = authHeader.toLowerCase().startsWith("bearer ")
-        ? authHeader.slice(7).trim()
-        : "";
-      const extraHeaders: Record<string, string> = {};
-      for (const [k, v] of Object.entries(found.headers)) {
-        if (k.toLowerCase() !== "authorization" || !bearerToken) {
-          extraHeaders[k] = v;
-        }
-      }
-
-      setSelectedId(found.id);
-      setDraft({
-        mode: "edit",
-        id: found.id,
-        name: found.name,
-        transport: found.transport,
-        command: found.command,
-        argsText: JSON.stringify(found.args, null, 2),
-        envText: JSON.stringify(found.env, null, 2),
-        url: found.url,
-        bearerToken,
-        headersText: JSON.stringify(extraHeaders, null, 2),
-        enabled: found.enabled,
-        auto_approve: [...found.auto_approve],
-      });
-    } else if (servers.length > 0) {
-      setSelectedId(servers[0].id);
-    } else {
-      setSelectedId(null);
-      setDraft(null);
-    }
+    const target = servers.find((s) => s.id === selectedId) ?? servers[0];
+    if (target) openServer(target);
+    else setDraft(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedId, servers]);
+  }, [servers]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -141,7 +152,7 @@ export function McpManager({
   const parseDraftInput = (): McpServerInput | null => {
     if (!draft) return null;
     if (!draft.name.trim()) {
-      setFormError("Server name is required.");
+      setFormError("Give this server a name.");
       return null;
     }
 
@@ -150,12 +161,12 @@ export function McpManager({
       try {
         const parsed = JSON.parse(draft.argsText) as unknown;
         if (!Array.isArray(parsed) || !parsed.every((v) => typeof v === "string")) {
-          setFormError("Args must be a JSON array of strings.");
+          setFormError("Arguments must be a JSON list of text, like [\"-y\"].");
           return null;
         }
         args = parsed;
       } catch {
-        setFormError("Invalid JSON in Args.");
+        setFormError("Arguments is not valid JSON. Check for missing quotes or commas.");
         return null;
       }
     }
@@ -165,14 +176,14 @@ export function McpManager({
       try {
         const parsed = JSON.parse(draft.envText) as unknown;
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          setFormError("Env must be a JSON object.");
+          setFormError("Environment variables must be a JSON object, like {\"KEY\": \"value\"}.");
           return null;
         }
         for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
           env[k] = String(v);
         }
       } catch {
-        setFormError("Invalid JSON in Env.");
+        setFormError("Environment variables is not valid JSON. Check for missing quotes or commas.");
         return null;
       }
     }
@@ -182,14 +193,14 @@ export function McpManager({
       try {
         const parsed = JSON.parse(draft.headersText) as unknown;
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          setFormError("Custom Headers must be a JSON object.");
+          setFormError("Extra headers must be a JSON object, like {\"X-Key\": \"value\"}.");
           return null;
         }
         for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
           headers[k] = String(v);
         }
       } catch {
-        setFormError("Invalid JSON in Custom Headers.");
+        setFormError("Extra headers is not valid JSON. Check for missing quotes or commas.");
         return null;
       }
     }
@@ -219,12 +230,7 @@ export function McpManager({
     try {
       if (draft.mode === "create") {
         const created = await onCreate(input);
-        setSelectedId(created.id);
-        setDraft({
-          ...draft,
-          mode: "edit",
-          id: created.id,
-        });
+        openServer(created);
       } else if (draft.id) {
         await onUpdate(draft.id, input);
       }
@@ -254,417 +260,288 @@ export function McpManager({
     }
   };
 
+  const cancelNew = () => {
+    const back = servers.find((s) => s.id === selectedId) ?? servers[0];
+    if (back) openServer(back);
+    else setDraft(null);
+  };
+
+  const jsonArea = (
+    id: string,
+    label: string,
+    key: "argsText" | "envText" | "headersText",
+    placeholder: string,
+  ) =>
+    draft && (
+      <Field label={label} htmlFor={id}>
+        <textarea
+          id={id}
+          rows={5}
+          spellCheck={false}
+          value={draft[key]}
+          onChange={(e) => setDraft({ ...draft, [key]: e.target.value })}
+          placeholder={placeholder}
+          className={`${inputClass} py-2 font-mono`}
+        />
+      </Field>
+    );
+
   return (
-    <div className="flex-1 min-h-0 flex overflow-hidden">
-      {/* Left Rail */}
-      <aside className="w-80 shrink-0 h-full border-r border-white/10 bg-[#0c0e12] flex flex-col overflow-hidden">
-        <div className="shrink-0 p-3.5 border-b border-white/10 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-              MCP Servers ({servers.length})
-            </span>
+    <Split
+      title="MCP servers"
+      search={search}
+      onSearch={setSearch}
+      actions={
+        <Button icon={Plus} className="w-full" onClick={openNew}>
+          New server
+        </Button>
+      }
+      list={
+        filtered.length === 0 ? (
+          <p className="px-2 text-sm text-dim">
+            {servers.length === 0
+              ? "Your servers will be listed here."
+              : "No server matches your search."}
+          </p>
+        ) : (
+          filtered.map((s) => {
+            const connected = connectedIds.has(s.id);
+            const count = toolsByServer[s.id]?.length ?? 0;
+            return (
+              <ListItem
+                key={s.id}
+                title={s.name}
+                leading={<Dot tone={connected ? "ok" : "off"} />}
+                subtitle={
+                  connected ? `${count} ${count === 1 ? "tool" : "tools"}` : "Not connected"
+                }
+                selected={draft?.mode === "edit" && draft.id === s.id}
+                onSelect={() => openServer(s)}
+                trailing={
+                  <RowActions>
+                    <DeleteButton
+                      label={`Delete ${s.name}`}
+                      onDelete={() => void onDelete(s.id)}
+                    />
+                  </RowActions>
+                }
+              />
+            );
+          })
+        )
+      }
+    >
+      {(error || formError) && <Notice tone="bad">{formError || error}</Notice>}
+
+      {!draft ? (
+        <EmptyState
+          title="Give your models more tools"
+          action={
+            <Button variant="primary" onClick={openNew}>
+              New server
+            </Button>
+          }
+        >
+          MCP servers connect the model to things like your files, GitHub or a database. You
+          approve each tool call unless you say otherwise.
+        </EmptyState>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              aria-label="Server name"
+              value={draft.name}
+              autoFocus={draft.mode === "create"}
+              onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+              placeholder="Name this server"
+              className="-ml-2 min-w-0 flex-1 basis-56 rounded-md border border-transparent bg-transparent px-2 py-1 text-xl font-semibold hover:border-line focus:border-straw-ink focus:outline-none"
+            />
+            {draft.mode === "create" && (
+              <Button variant="ghost" onClick={cancelNew}>
+                Cancel
+              </Button>
+            )}
+            <Button
+              variant={activeServer ? "secondary" : "primary"}
+              disabled={saving}
+              onClick={() => void handleSave()}
+            >
+              {saving ? "Saving" : savedBanner ? "Saved" : "Save"}
+            </Button>
+            {activeServer &&
+              (isConnected ? (
+                <Button onClick={() => void onDisconnect(activeServer.id)}>Disconnect</Button>
+              ) : (
+                <Button
+                  variant="primary"
+                  disabled={connecting}
+                  onClick={() => void handleConnectClick()}
+                >
+                  {connecting ? "Connecting" : "Connect"}
+                </Button>
+              ))}
           </div>
 
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search servers..."
-            className="w-full rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-400/50 focus:outline-none"
-          />
-
-          <button
-            type="button"
-            onClick={openNew}
-            className="w-full rounded-lg bg-emerald-500/90 border border-emerald-400/30 px-2.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 cursor-pointer transition-all active:scale-[0.97]"
-          >
-            + New Server
-          </button>
-        </div>
-
-        <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-1.5">
-          {filtered.length === 0 ? (
-            <p className="text-xs text-zinc-500 px-2 py-4 text-center">
-              {servers.length === 0
-                ? "No MCP servers configured yet."
-                : "No matching servers."}
-            </p>
-          ) : (
-            filtered.map((server) => {
-              const isSelected = draft?.mode === "edit" && draft.id === server.id;
-              const connected = connectedIds.has(server.id);
-              const toolCount = toolsByServer[server.id]?.length ?? 0;
-
-              return (
-                <div
-                  key={server.id}
-                  onClick={() => setSelectedId(server.id)}
-                  className={`group rounded-xl p-3 border cursor-pointer transition-all ${
-                    isSelected
-                      ? "bg-white/[0.08] border-white/15 shadow-sm"
-                      : "bg-white/[0.02] border-transparent hover:bg-white/[0.05] hover:border-white/[0.07]"
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                            connected ? "bg-emerald-400" : "bg-zinc-600"
-                          }`}
-                          title={connected ? "Connected" : "Disconnected"}
-                        />
-                        <span className="text-xs font-semibold text-zinc-100 truncate">
-                          {server.name}
-                        </span>
-                      </div>
-                      <div className="mt-1.5 pl-3.5 flex items-center gap-1.5">
-                        <span className="rounded bg-white/[0.06] border border-white/[0.08] px-1.5 py-0.5 text-[10px] font-mono text-sky-300 uppercase">
-                          {server.transport}
-                        </span>
-                        {connected && (
-                          <span className="text-[10px] font-mono text-emerald-300/90">
-                            {toolCount} tool{toolCount === 1 ? "" : "s"}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void onDelete(server.id);
-                      }}
-                      title="Delete server"
-                      className="opacity-0 group-hover:opacity-100 rounded-md border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 text-[10px] text-rose-300 hover:bg-rose-500/20 cursor-pointer transition-opacity shrink-0"
-                    >
-                      Del
-                    </button>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
-      </aside>
-
-      {/* Right Editor Pane */}
-      <section className="flex-1 min-w-0 min-h-0 overflow-y-auto p-6">
-        <div className="max-w-4xl mx-auto space-y-5">
-          {(error || formError) && (
-            <p className="rounded-xl border border-rose-400/25 bg-rose-500/10 px-4 py-2.5 text-xs font-mono text-rose-200 break-words">
-              {formError || error}
-            </p>
-          )}
-
-          {!draft ? (
-            <div className="min-h-[360px] flex flex-col items-center justify-center text-center gap-2 rounded-2xl border border-white/10 bg-white/[0.03] p-8">
-              <p className="text-sm font-medium text-zinc-200">
-                Bring Your Own MCP Servers
-              </p>
-              <p className="text-xs text-zinc-500 max-w-sm">
-                Connect local stdio or Streamable HTTP MCP servers, inspect
-                their tool schemas, and approve tool calls inline during chat.
-              </p>
-            </div>
-          ) : (
-            <>
-              {/* Header Bar */}
-              <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex-1 min-w-[180px] flex items-center gap-3">
-                  <input
-                    type="text"
-                    value={draft.name}
-                    onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                    placeholder="Server name (e.g. filesystem)..."
-                    className="flex-1 min-w-0 bg-transparent text-lg font-semibold text-zinc-50 placeholder:text-zinc-600 focus:outline-none border-b border-transparent focus:border-emerald-400/50 pb-0.5"
+          <Section title="Connection">
+            <div className="space-y-5">
+              <div className="grid items-end gap-5 @xl:grid-cols-2">
+                <Field label="Type" htmlFor="mcp-transport">
+                  <SelectMenu
+                    id="mcp-transport"
+                    value={draft.transport}
+                    options={TRANSPORT_OPTIONS}
+                    onChange={(v) =>
+                      setDraft({ ...draft, transport: v === "http" ? "http" : "stdio" })
+                    }
                   />
-                  <span
-                    className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
-                      isConnected
-                        ? "border-emerald-400/25 bg-emerald-500/12 text-emerald-300"
-                        : "border-white/10 bg-white/[0.05] text-zinc-400"
-                    }`}
-                  >
-                    {isConnected ? "Connected" : "Disconnected"}
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => void handleSave()}
-                    className="rounded-full bg-[#7fdcb4] px-4 py-1.5 text-xs font-semibold text-[#003828] hover:bg-[#9bf8cf] disabled:opacity-40 cursor-pointer transition-all active:scale-[0.97]"
-                  >
-                    {saving ? "Saving..." : savedBanner ? "Saved ✓" : "Save"}
-                  </button>
-                  {activeServer &&
-                    (isConnected ? (
-                      <button
-                        type="button"
-                        onClick={() => void onDisconnect(activeServer.id)}
-                        className="rounded-lg bg-rose-500/85 border border-rose-400/30 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 cursor-pointer transition-all active:scale-[0.97]"
-                      >
-                        Disconnect
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={connecting}
-                        onClick={() => void handleConnectClick()}
-                        className="rounded-lg border border-white/15 bg-white/[0.1] px-3.5 py-1.5 text-xs font-semibold text-zinc-50 hover:bg-white/[0.16] disabled:opacity-40 cursor-pointer transition-all active:scale-[0.97]"
-                      >
-                        {connecting ? "Connecting..." : "Test Connection"}
-                      </button>
-                    ))}
+                </Field>
+                <div className="flex h-9 items-center gap-3 text-sm">
+                  <Switch
+                    checked={draft.enabled}
+                    onChange={() => setDraft({ ...draft, enabled: !draft.enabled })}
+                    label="Offer its tools in chat"
+                  />
+                  Offer its tools in chat
                 </div>
               </div>
 
-              {/* Connection Config Card */}
-              <section className="rounded-2xl border border-white/10 bg-white/[0.04] p-5 space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                  <div className="space-y-1.5">
-                    <span className="text-xs font-medium text-zinc-300 block">
-                      Transport
-                    </span>
-                    <SelectMenu
-                      value={draft.transport}
-                      options={TRANSPORT_OPTIONS}
-                      onChange={(val) =>
-                        setDraft({
-                          ...draft,
-                          transport: val === "http" ? "http" : "stdio",
-                        })
-                      }
+              {draft.transport === "stdio" ? (
+                <>
+                  <Field label="Command" htmlFor="mcp-command">
+                    <input
+                      id="mcp-command"
+                      type="text"
+                      spellCheck={false}
+                      value={draft.command}
+                      onChange={(e) => setDraft({ ...draft, command: e.target.value })}
+                      placeholder="npx or ~/.local/bin/my-mcp-server"
+                      className={`${inputClass} h-9 font-mono`}
                     />
+                  </Field>
+                  <div className="grid gap-5 @xl:grid-cols-2">
+                    {jsonArea(
+                      "mcp-args",
+                      "Arguments (JSON list)",
+                      "argsText",
+                      '["-y", "@modelcontextprotocol/server-filesystem", "~/Projects"]',
+                    )}
+                    {jsonArea(
+                      "mcp-env",
+                      "Environment variables (JSON)",
+                      "envText",
+                      '{"API_KEY": "..."}',
+                    )}
                   </div>
-
-                  <div className="flex items-end pb-1">
-                    <label className="inline-flex items-center gap-2 text-xs text-zinc-200 cursor-pointer">
+                </>
+              ) : (
+                <>
+                  <Field label="Web address" htmlFor="mcp-url">
+                    <input
+                      id="mcp-url"
+                      type="text"
+                      spellCheck={false}
+                      value={draft.url}
+                      onChange={(e) => setDraft({ ...draft, url: e.target.value })}
+                      placeholder="https://coolify.example.com/mcp"
+                      className={`${inputClass} h-9 font-mono`}
+                    />
+                  </Field>
+                  <Field
+                    label="Access token"
+                    htmlFor="mcp-token"
+                    hint="Optional. Sent as a Bearer token and stored unencrypted on this computer."
+                  >
+                    <div className="flex gap-2">
                       <input
-                        type="checkbox"
-                        checked={draft.enabled}
-                        onChange={(e) =>
-                          setDraft({ ...draft, enabled: e.target.checked })
-                        }
-                        className="h-4 w-4 rounded border-white/20 bg-[#0d1015] accent-emerald-400"
+                        id="mcp-token"
+                        type={showToken ? "text" : "password"}
+                        autoComplete="off"
+                        spellCheck={false}
+                        value={draft.bearerToken}
+                        onChange={(e) => setDraft({ ...draft, bearerToken: e.target.value })}
+                        className={`${inputClass} h-9 font-mono`}
                       />
-                      <span>Enabled for chat tool calls</span>
-                    </label>
-                  </div>
-                </div>
-
-                {draft.transport === "stdio" ? (
-                  <div className="space-y-3.5">
-                    <label className="block space-y-1.5">
-                      <span className="text-xs font-medium text-zinc-300">
-                        Command (~ supported)
-                      </span>
-                      <input
-                        type="text"
-                        value={draft.command}
-                        onChange={(e) =>
-                          setDraft({ ...draft, command: e.target.value })
-                        }
-                        placeholder="npx or ~/.local/bin/my-mcp-server"
-                        className="w-full h-9 rounded-lg border border-white/15 bg-[#0d1015] px-3 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-400/50 focus:outline-none"
+                      <IconButton
+                        icon={showToken ? EyeOff : Eye}
+                        label={showToken ? "Hide token" : "Show token"}
+                        className="h-9 w-9"
+                        onClick={() => setShowToken((v) => !v)}
                       />
-                    </label>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                      <label className="block space-y-1.5">
-                        <span className="text-xs font-medium text-zinc-300">
-                          Args (JSON array)
-                        </span>
-                        <textarea
-                          rows={4}
-                          value={draft.argsText}
-                          onChange={(e) =>
-                            setDraft({ ...draft, argsText: e.target.value })
-                          }
-                          placeholder='["-y", "@modelcontextprotocol/server-filesystem", "~/Projects"]'
-                          className="w-full rounded-lg border border-white/15 bg-[#0d1015] p-2.5 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-400/50 focus:outline-none"
-                        />
-                      </label>
-
-                      <label className="block space-y-1.5">
-                        <span className="text-xs font-medium text-zinc-300">
-                          Env (JSON object)
-                        </span>
-                        <textarea
-                          rows={4}
-                          value={draft.envText}
-                          onChange={(e) =>
-                            setDraft({ ...draft, envText: e.target.value })
-                          }
-                          placeholder='{"API_KEY": "..."}'
-                          className="w-full rounded-lg border border-white/15 bg-[#0d1015] p-2.5 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-400/50 focus:outline-none"
-                        />
-                      </label>
                     </div>
-                  </div>
-                ) : (
-                  <div className="space-y-3.5">
-                    <label className="block space-y-1.5">
-                      <span className="text-xs font-medium text-zinc-300">
-                        Streamable HTTP Endpoint URL
-                      </span>
-                      <input
-                        type="text"
-                        value={draft.url}
-                        onChange={(e) =>
-                          setDraft({ ...draft, url: e.target.value })
-                        }
-                        placeholder="https://coolify.example.com/mcp"
-                        className="w-full h-9 rounded-lg border border-white/15 bg-[#0d1015] px-3 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:border-[#7fdcb4] focus:outline-none"
-                      />
-                    </label>
+                  </Field>
+                  {jsonArea(
+                    "mcp-headers",
+                    "Extra headers (JSON)",
+                    "headersText",
+                    '{"X-API-Key": "..."}',
+                  )}
+                </>
+              )}
+            </div>
+          </Section>
 
-                    <label className="block space-y-1.5">
-                      <span className="text-xs font-medium text-zinc-300">
-                        Auth Token (Bearer) — optional (for Coolify, GitHub, etc.)
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type={showToken ? "text" : "password"}
-                          value={draft.bearerToken}
-                          onChange={(e) =>
-                            setDraft({ ...draft, bearerToken: e.target.value })
-                          }
-                          placeholder="Paste API token (sent as Authorization: Bearer ...)"
-                          className="flex-1 h-9 rounded-lg border border-white/15 bg-[#0d1015] px-3 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:border-[#7fdcb4] focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowToken((v) => !v)}
-                          className="h-9 rounded-lg border border-white/15 bg-[#242a36] px-3 text-xs text-zinc-300 hover:bg-[#2d3442] cursor-pointer shrink-0"
-                        >
-                          {showToken ? "Hide" : "Show"}
-                        </button>
-                      </div>
-                    </label>
-
-                    <label className="block space-y-1.5">
-                      <span className="text-xs font-medium text-zinc-300">
-                        Custom Headers (JSON object) — optional
-                      </span>
-                      <textarea
-                        rows={3}
-                        value={draft.headersText}
-                        onChange={(e) =>
-                          setDraft({ ...draft, headersText: e.target.value })
-                        }
-                        placeholder='{"X-API-Key": "..."}'
-                        className="w-full rounded-lg border border-white/15 bg-[#0d1015] p-2.5 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:border-[#7fdcb4] focus:outline-none"
-                      />
-                    </label>
-                  </div>
-                )}
-              </section>
-
-              {/* Discovered Tools Card */}
-              <section className="rounded-2xl border border-white/10 bg-white/[0.04] p-5 space-y-3">
-                <div className="flex items-center justify-between border-b border-white/[0.08] pb-2">
-                  <div>
-                    <h2 className="text-sm font-semibold text-zinc-100">
-                      Discovered Tools ({discoveredTools.length})
-                    </h2>
-                    <p className="text-xs text-zinc-400">
-                      Tools are namespaced as{" "}
-                      <code className="font-mono text-zinc-300">
-                        {"<server_slug>__<tool>"}
-                      </code>
-                      . Unapproved tools always ask before running.
-                    </p>
-                  </div>
-                </div>
-
-                {discoveredTools.length === 0 ? (
-                  <p className="text-xs text-zinc-500 py-2">
-                    {isConnected
-                      ? "This server exposed no tools."
-                      : "Save and click Test Connection to discover tools."}
-                  </p>
-                ) : (
-                  <div className="space-y-2">
-                    {discoveredTools.map((tool) => {
-                      const autoApproved = Boolean(
-                        activeServer?.auto_approve.includes(tool.name),
-                      );
-                      const schemaOpen = Boolean(
-                        expandedSchemas[tool.namespaced_name],
-                      );
-                      return (
-                        <div
-                          key={tool.namespaced_name}
-                          className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-3 space-y-2"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="min-w-0">
-                              <code className="text-xs font-mono text-emerald-300">
-                                {tool.namespaced_name}
-                              </code>
-                              {tool.description && (
-                                <p className="text-[11px] text-zinc-400 mt-0.5">
-                                  {tool.description}
-                                </p>
-                              )}
-                            </div>
-
-                            <div className="flex items-center gap-2 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setExpandedSchemas((prev) => ({
-                                    ...prev,
-                                    [tool.namespaced_name]: !schemaOpen,
-                                  }))
-                                }
-                                className="rounded-md border border-white/10 bg-white/[0.05] px-2 py-1 text-[10px] text-zinc-300 hover:bg-white/[0.1] cursor-pointer"
-                              >
-                                {schemaOpen ? "Hide Schema" : "Schema"}
-                              </button>
-
-                              {activeServer && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void onToggleAutoApprove(
-                                      activeServer,
-                                      tool.name,
-                                    )
-                                  }
-                                  className={`rounded-md border px-2 py-1 text-[10px] font-medium cursor-pointer transition-colors ${
-                                    autoApproved
-                                      ? "border-amber-400/30 bg-amber-500/15 text-amber-200"
-                                      : "border-white/10 bg-white/[0.04] text-zinc-400 hover:text-zinc-200"
-                                  }`}
-                                >
-                                  {autoApproved
-                                    ? "Auto-Approve: ON"
-                                    : "Require Approval"}
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
-                          {schemaOpen && (
-                            <pre className="rounded-lg border border-white/[0.07] bg-black/45 p-2.5 text-[11px] font-mono text-zinc-300 overflow-x-auto max-h-48">
-                              {JSON.stringify(tool.input_schema, null, 2)}
-                            </pre>
+          <Section
+            title="Tools"
+            description="Each call waits for your approval unless you let that tool run by itself."
+          >
+            {discoveredTools.length === 0 ? (
+              <p className="text-sm text-dim">
+                {isConnected
+                  ? "This server offers no tools."
+                  : draft.mode === "create"
+                    ? "Save this server, then connect to see its tools."
+                    : "Connect to see its tools."}
+              </p>
+            ) : (
+              <div className="divide-y divide-line/60">
+                {discoveredTools.map((tool) => {
+                  const open = Boolean(expandedSchemas[tool.namespaced_name]);
+                  return (
+                    <div key={tool.namespaced_name} className="py-3">
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                        <div className="min-w-0 flex-1 basis-52">
+                          <div className="text-sm font-semibold break-words">{tool.name}</div>
+                          {tool.description && (
+                            <p className="line-clamp-3 text-xs text-dim">{tool.description}</p>
                           )}
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-            </>
-          )}
-        </div>
-      </section>
-    </div>
+                        <Button
+                          variant="ghost"
+                          aria-expanded={open}
+                          onClick={() =>
+                            setExpandedSchemas((prev) => ({
+                              ...prev,
+                              [tool.namespaced_name]: !open,
+                            }))
+                          }
+                        >
+                          {open ? "Hide inputs" : "Show inputs"}
+                        </Button>
+                        {activeServer && (
+                          <div className="flex items-center gap-2 text-sm">
+                            Run without asking
+                            <Switch
+                              checked={activeServer.auto_approve.includes(tool.name)}
+                              onChange={() => void onToggleAutoApprove(activeServer, tool.name)}
+                              label={`Run ${tool.name} without asking`}
+                            />
+                          </div>
+                        )}
+                      </div>
+                      {open && (
+                        <pre className="mt-2 max-h-60 overflow-auto rounded-md border border-line bg-well p-3 font-mono text-xs">
+                          {JSON.stringify(tool.input_schema, null, 2)}
+                        </pre>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Section>
+        </>
+      )}
+    </Split>
   );
 }
