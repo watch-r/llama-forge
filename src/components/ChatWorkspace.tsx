@@ -18,6 +18,8 @@ import { Persona } from "../db/personas";
 import { Skill } from "../db/skills";
 import { ReasoningBudgetPreset } from "../lib/chatStream";
 import { RouterModel } from "../lib/modelsApi";
+import { AgentChange } from "../lib/agentChanges";
+import { ChangesMenu } from "./ChangesMenu";
 import { SkillsMenu, ThinkingMenu, ToolsMenu } from "./ComposerMenus";
 import { ContextMeter } from "./ContextMeter";
 import { MarkdownContent } from "./MarkdownContent";
@@ -59,6 +61,7 @@ type ChatWorkspaceProps = {
   disabledMcpToolNames: string[];
   agentModeEnabled: boolean;
   agentRootPath: string;
+  agentChanges: AgentChange[];
   skills: Skill[];
   attachedSkillIds: string[];
   serverStatus: LlamaStatus;
@@ -78,6 +81,8 @@ type ChatWorkspaceProps = {
   onToggleCustomTool: (tool: CustomTool) => void;
   onToggleMcpTool: (namespacedName: string) => void;
   onToggleAgentMode: () => void;
+  onUndoChange: (changeId: string) => Promise<void>;
+  onClearChanges: () => void;
   onSetAgentRootPath: (path: string) => void;
   onDisableAllTools: () => void;
   onToggleSkill: (skill: Skill) => void;
@@ -370,6 +375,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
                       onApprove={() => props.onApproveToolCall(card.id)}
                       onReject={() => props.onRejectToolCall(card.id)}
                       onDismiss={() => props.onDismissToolCard(card.id)}
+                      onUndo={props.onUndoChange}
                     />
                   ))}
                   {waiting > 0 && toolCards.length > 1 && (
@@ -482,6 +488,7 @@ function Composer({
   attachedSkillIds,
   agentModeEnabled,
   agentRootPath,
+  agentChanges,
   chatError,
   isStreaming,
   serverStatus,
@@ -571,7 +578,9 @@ function Composer({
             </ul>
           )}
 
-          {(attachedSkillIds.length > 0 || (agentModeEnabled && agentRootPath.trim())) && (
+          {(attachedSkillIds.length > 0 ||
+            agentChanges.length > 0 ||
+            (agentModeEnabled && agentRootPath.trim())) && (
             <div className="flex flex-wrap gap-1.5 px-2.5 pt-2.5">
               {agentModeEnabled && agentRootPath.trim() && (
                 <Chip onRemove={props.onToggleAgentMode} removeLabel="Stop working in this folder">
@@ -580,6 +589,13 @@ function Composer({
                     {agentRootPath}
                   </span>
                 </Chip>
+              )}
+              {agentChanges.length > 0 && (
+                <ChangesMenu
+                  changes={agentChanges}
+                  onUndo={props.onUndoChange}
+                  onClear={props.onClearChanges}
+                />
               )}
               {attachedSkillIds.map((id) => {
                 const skill = skills.find((s) => s.id === id);

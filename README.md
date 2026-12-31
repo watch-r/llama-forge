@@ -57,6 +57,8 @@ Running local LLMs with `llama.cpp` gives you full privacy and control, but the 
   - Attach a workspace folder from the chat **Tools** menu.
   - Rust-enforced path canonicalization (`src-tauri/src/agent_fs.rs`) blocks `..` traversal, escapes, and deleting/moving the root folder.
   - Read-only tools (`list_dir`, `read_file`) run automatically; mutating tools (`write_file`, `move_path`, `delete_file`) always require inline **Approve / Reject**.
+  - Approval shows a before/after view, and only applies to the version you reviewed: if the file changes in between, you are asked again.
+  - **Undo** any change from its card or the changes list in the composer, also after a restart. Undo never overwrites newer edits. Copies are kept locally for up to 30 days, 50 changes or 2 GB; anything over 500 MB has to be approved without undo.
 
 - **Local-First SQLite Persistence**
   - All sessions, messages (with timing metrics), personas, skills, custom tools, and MCP servers live locally in `sqlite:llama-forge.db` with zero cloud dependency or telemetry.

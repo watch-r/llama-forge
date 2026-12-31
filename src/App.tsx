@@ -58,6 +58,16 @@ import {
   updateCustomTool,
 } from "./db/customTools";
 import {
+  AgentChange,
+  applyAgentChange,
+  clearAgentChanges,
+  hasPreview,
+  isStaleError,
+  listAgentChanges,
+  previewAgentChange,
+  undoAgentChange,
+} from "./lib/agentChanges";
+import {
   AGENT_TOOLS,
   agentToolRequiresApproval,
   executeAgentTool,
@@ -250,6 +260,7 @@ function App() {
   const [mcpError, setMcpError] = useState<string | null>(null);
   const [toolCards, setToolCards] = useState<ToolExecutionCard[]>([]);
   const pendingToolsRef = useRef<Record<string, PendingToolRun>>({});
+  const [agentChanges, setAgentChanges] = useState<AgentChange[]>([]);
   const toolBatchRef = useRef<ToolBatch | null>(null);
 
   // Logs & UI
@@ -300,6 +311,20 @@ function App() {
     agentRootPath,
     setupDone,
   ]);
+
+  const refreshAgentChanges = useCallback(async () => {
+    try {
+      setAgentChanges(
+        agentRootPath.trim() ? await listAgentChanges(agentRootPath) : [],
+      );
+    } catch {
+      setAgentChanges([]); // Outside Tauri, or the folder is gone
+    }
+  }, [agentRootPath]);
+
+  useEffect(() => {
+    void refreshAgentChanges();
+  }, [refreshAgentChanges]);
 
   const activePersona = useMemo(
     () => personas.find((p) => p.id === activePersonaId) ?? null,
@@ -1206,6 +1231,7 @@ function App() {
                   status: "pending",
                 },
               ]);
+              void loadPreview(cardId);
             }
             continue;
           }
@@ -1352,6 +1378,61 @@ function App() {
     }
   };
 
+  const updateCard = (cardId: string, patch: Partial<ToolExecutionCard>) =>
+    setToolCards((prev) =>
+      prev.map((c) => (c.id === cardId ? { ...c, ...patch } : c)),
+    );
+
+  /** Shows on the card what approving would do to the file as it is now. */
+  const loadPreview = async (cardId: string) => {
+    const pending = pendingToolsRef.current[cardId];
+    if (pending?.kind !== "agent") return;
+    const { name, arguments: args } = pending.toolCall.function;
+    if (!hasPreview(name)) return;
+    try {
+      const preview = await previewAgentChange(
+        pending.agentRoot ?? "",
+        name,
+        args || "{}",
+      );
+      if (pendingToolsRef.current[cardId] !== pending) return;
+      updateCard(cardId, { preview, previewError: undefined });
+    } catch (err) {
+      if (pendingToolsRef.current[cardId] !== pending) return;
+      updateCard(cardId, {
+        preview: undefined,
+        previewError: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  /** One change can alter what the other waiting ones would do. */
+  const refreshAfterChange = () => {
+    void refreshAgentChanges();
+    for (const id of Object.keys(pendingToolsRef.current)) void loadPreview(id);
+  };
+
+  const handleUndoChange = async (changeId: string) => {
+    try {
+      await undoAgentChange(changeId);
+      setToolCards((prev) =>
+        prev.map((c) => (c.changeId === changeId ? { ...c, undone: true } : c)),
+      );
+    } finally {
+      refreshAfterChange();
+    }
+  };
+
+  const handleClearChanges = async () => {
+    try {
+      await clearAgentChanges(agentRootPath);
+      setToolCards((prev) => prev.map((c) => ({ ...c, changeId: null })));
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : String(err));
+    }
+    void refreshAgentChanges();
+  };
+
   /** Drops unanswered tool calls so they can't continue a turn the user moved on from. */
   const discardToolBatch = () => {
     if (toolBatchRef.current) cancelToolBatch(toolBatchRef.current);
@@ -1375,23 +1456,26 @@ function App() {
     const pending = pendingToolsRef.current[cardId];
     if (!pending) return;
     delete pendingToolsRef.current[cardId];
-
-    setToolCards((prev) =>
-      prev.map((c) => (c.id === cardId ? { ...c, status: "running" } : c)),
-    );
+    // The version on screen when Approve was clicked; Rust refuses any other
+    const reviewed = toolCards.find((c) => c.id === cardId)?.preview ?? null;
+    updateCard(cardId, { status: "running", stale: false });
 
     const t0 = performance.now();
     let contentStr = "";
+    let changeId: string | null = null;
     try {
       if (pending.kind === "agent") {
         if (!pending.agentRoot) {
           throw new Error("No Agent folder attached.");
         }
-        contentStr = await executeAgentTool(
+        const applied = await applyAgentChange(
           pending.agentRoot,
           pending.toolCall.function.name,
           pending.toolCall.function.arguments || "{}",
+          reviewed,
         );
+        contentStr = applied.message;
+        changeId = applied.change_id;
       } else if (pending.kind === "custom") {
         if (!pending.customTool) {
           throw new Error(
@@ -1437,11 +1521,19 @@ function App() {
       setToolCards((prev) =>
         prev.map((c) =>
           c.id === cardId
-            ? { ...c, status: "done", output: contentStr, durationMs }
+            ? { ...c, status: "done", output: contentStr, durationMs, changeId }
             : c,
         ),
       );
     } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (reviewed && isStaleError(message) && !pending.batch.cancelled) {
+        // Ask again with a fresh preview instead of failing the tool
+        pendingToolsRef.current[cardId] = pending;
+        updateCard(cardId, { status: "pending", stale: true, preview: undefined });
+        void loadPreview(cardId);
+        return;
+      }
       contentStr = JSON.stringify({
         error: err instanceof Error ? err.message : String(err),
       });
@@ -1459,6 +1551,7 @@ function App() {
       );
     }
 
+    if (pending.kind === "agent") refreshAfterChange();
     await finishToolCall(pending, contentStr);
   };
 
@@ -1833,6 +1926,9 @@ function App() {
             disabledMcpToolNames={disabledMcpToolNames}
             agentModeEnabled={agentModeEnabled}
             agentRootPath={agentRootPath}
+            agentChanges={agentChanges}
+            onUndoChange={handleUndoChange}
+            onClearChanges={() => void handleClearChanges()}
             skills={skills}
             attachedSkillIds={attachedSkillIds}
             serverStatus={server.status}

@@ -22,6 +22,7 @@
   --straw-soft: #453a1f;
   --straw-ink: #f6cf72;
   --ok: #7fcaa6;
+  --ok-soft: #23392f;
   --hot: #f39a5f;
   --bad: #f5958b;
   --bad-soft: #452c2c;
@@ -45,6 +46,7 @@
   --straw-soft: #fae6b3;
   --straw-ink: #6d4b00;
   --ok: #1a6d4b;
+  --ok-soft: #d9f0e4;
   --hot: #a8440c;
   --bad: #ad231b;
   --bad-soft: #fbe1de;
@@ -67,6 +69,7 @@
   --color-straw-soft: var(--straw-soft);
   --color-straw-ink: var(--straw-ink);
   --color-ok: var(--ok);
+  --color-ok-soft: var(--ok-soft);
   --color-hot: var(--hot);
   --color-bad: var(--bad);
   --color-bad-soft: var(--bad-soft);

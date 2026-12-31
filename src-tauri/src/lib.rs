@@ -1,3 +1,4 @@
+mod agent_changes;
 mod agent_fs;
 mod llama_manager;
 mod mcp_manager;
@@ -150,9 +151,13 @@ pub fn run() {
             mcp_manager::mcp_call_tool,
             agent_fs::agent_list_dir,
             agent_fs::agent_read_file,
-            agent_fs::agent_write_file,
-            agent_fs::agent_move_path,
-            agent_fs::agent_delete_file,
+            agent_changes::agent_preview_change,
+            agent_changes::agent_undo_change,
+            agent_changes::agent_list_changes,
+            agent_changes::agent_clear_changes,
+            agent_changes::agent_write_file,
+            agent_changes::agent_move_path,
+            agent_changes::agent_delete_file,
             agent_fs::execute_http_tool,
         ])
         .build(tauri::generate_context!())
