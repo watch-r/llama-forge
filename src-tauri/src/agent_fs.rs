@@ -1,4 +1,5 @@
 use crate::paths::expand_tilde;
+use crate::text::truncate_utf8;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
@@ -7,7 +8,7 @@ use std::process::Command;
 
 const MAX_READ_BYTES: u64 = 200 * 1024; // 200 KB safety cap
 
-fn canonical_root(root: &str) -> Result<PathBuf, String> {
+pub(crate) fn canonical_root(root: &str) -> Result<PathBuf, String> {
     let expanded = expand_tilde(root.trim());
     if expanded.is_empty() {
         return Err(
@@ -23,46 +24,62 @@ fn canonical_root(root: &str) -> Result<PathBuf, String> {
     Ok(canon)
 }
 
-/// Safely resolves a relative path inside `root`, rejecting traversal (`..`)
-/// or absolute paths that escape the attached workspace folder.
-fn resolve_scoped_path(root: &Path, rel_path: &str, must_exist: bool) -> Result<PathBuf, String> {
+/// Normalizes a workspace-relative path, rejecting traversal (`..`) and absolute paths.
+fn clean_relative_path(rel_path: &str) -> Result<PathBuf, String> {
     let trimmed = rel_path.trim().replace('\\', "/");
-    let cleaned = if trimmed.is_empty() || trimmed == "." || trimmed == "/" {
-        PathBuf::new()
-    } else {
-        let p = Path::new(&trimmed);
-        let mut safe = PathBuf::new();
-        for comp in p.components() {
-            match comp {
-                Component::Normal(c) => safe.push(c),
-                Component::CurDir => {}
-                Component::ParentDir => {
-                    return Err(
-                        "Path traversal ('..') is blocked outside the attached Agent folder."
-                            .to_string(),
-                    );
-                }
-                Component::RootDir | Component::Prefix(_) => {
-                    return Err("Use a relative path inside the attached Agent folder.".to_string());
-                }
+    let mut safe = PathBuf::new();
+    if trimmed == "/" {
+        return Ok(safe);
+    }
+    for comp in Path::new(&trimmed).components() {
+        match comp {
+            Component::Normal(c) => safe.push(c),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                return Err(
+                    "Path traversal ('..') is blocked outside the attached Agent folder."
+                        .to_string(),
+                );
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err("Use a relative path inside the attached Agent folder.".to_string());
             }
         }
-        safe
-    };
+    }
+    Ok(safe)
+}
 
+/// Resolves an existing entry without following it if it is itself a symlink, so
+/// delete and move act on the link rather than on whatever it points to.
+pub(crate) fn resolve_scoped_entry(root: &Path, rel_path: &str) -> Result<PathBuf, String> {
+    let cleaned = clean_relative_path(rel_path)?;
+    let (Some(parent), Some(name)) = (cleaned.parent(), cleaned.file_name()) else {
+        return Ok(root.to_path_buf());
+    };
+    let entry = resolve_scoped_path(root, &parent.to_string_lossy(), true)?.join(name);
+    fs::symlink_metadata(&entry).map_err(|e| format!("Path does not exist '{rel_path}': {e}"))?;
+    Ok(entry)
+}
+
+/// Safely resolves a relative path inside `root`, following symlinks and rejecting
+/// any path that escapes the attached workspace folder.
+pub(crate) fn resolve_scoped_path(root: &Path, rel_path: &str, must_exist: bool) -> Result<PathBuf, String> {
+    let cleaned = clean_relative_path(rel_path)?;
     let candidate = root.join(&cleaned);
     if must_exist {
         let canon = fs::canonicalize(&candidate)
-            .map_err(|e| format!("Path does not exist '{trimmed}': {e}"))?;
+            .map_err(|e| format!("Path does not exist '{rel_path}': {e}"))?;
         if !canon.starts_with(root) {
             return Err("Resolved path escapes the attached Agent folder.".to_string());
         }
         return Ok(canon);
     }
 
-    // For write / move destination: ensure nearest existing ancestor is inside root
+    // For write / move destination: ensure nearest existing ancestor is inside root.
+    // symlink_metadata (unlike exists) also sees dangling symlinks, which then fail to
+    // canonicalize below instead of being written through to a target outside root.
     let mut check = candidate.as_path();
-    while !check.exists() {
+    while fs::symlink_metadata(check).is_err() {
         match check.parent() {
             Some(parent) => check = parent,
             None => return Err("Invalid destination path.".to_string()),
@@ -139,57 +156,6 @@ pub fn agent_read_file(root: String, rel_path: String) -> Result<String, String>
     fs::read_to_string(&target).map_err(|e| format!("Failed reading UTF-8 file: {e}"))
 }
 
-#[tauri::command]
-pub fn agent_write_file(root: String, rel_path: String, content: String) -> Result<String, String> {
-    let root_canon = canonical_root(&root)?;
-    let target = resolve_scoped_path(&root_canon, &rel_path, false)?;
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed creating parent directories: {e}"))?;
-    }
-    fs::write(&target, content.as_bytes()).map_err(|e| format!("Failed writing file: {e}"))?;
-    Ok(format!(
-        "Wrote {} bytes to {}",
-        content.len(),
-        target
-            .strip_prefix(&root_canon)
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .unwrap_or(rel_path)
-    ))
-}
-
-#[tauri::command]
-pub fn agent_move_path(root: String, from_path: String, to_path: String) -> Result<String, String> {
-    let root_canon = canonical_root(&root)?;
-    let src = resolve_scoped_path(&root_canon, &from_path, true)?;
-    if src == root_canon {
-        return Err("Refusing to move the attached root workspace folder.".to_string());
-    }
-    let dst = resolve_scoped_path(&root_canon, &to_path, false)?;
-    if let Some(parent) = dst.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed creating destination directory: {e}"))?;
-    }
-    fs::rename(&src, &dst)
-        .map_err(|e| format!("Failed moving '{from_path}' -> '{to_path}': {e}"))?;
-    Ok(format!("Moved '{from_path}' -> '{to_path}'"))
-}
-
-#[tauri::command]
-pub fn agent_delete_file(root: String, rel_path: String) -> Result<String, String> {
-    let root_canon = canonical_root(&root)?;
-    let target = resolve_scoped_path(&root_canon, &rel_path, true)?;
-    if target == root_canon {
-        return Err("Refusing to delete the attached root workspace folder.".to_string());
-    }
-    if target.is_dir() {
-        fs::remove_dir_all(&target).map_err(|e| format!("Failed deleting directory: {e}"))?;
-    } else {
-        fs::remove_file(&target).map_err(|e| format!("Failed deleting file: {e}"))?;
-    }
-    Ok(format!("Deleted '{rel_path}'"))
-}
-
 /// Executes a user-defined direct HTTP/webhook tool from Rust (avoids WebView CORS issues).
 #[tauri::command]
 pub async fn execute_http_tool(
@@ -252,7 +218,7 @@ pub async fn execute_http_tool(
 
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
         if text.len() > 20_000 {
-            Ok(format!("{}\n... [truncated]", &text[..20_000]))
+            Ok(format!("{}\n... [truncated]", truncate_utf8(&text, 20_000)))
         } else {
             Ok(text)
         }
@@ -266,31 +232,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn blocks_path_traversal_and_root_delete() {
-        let dir = std::env::temp_dir().join("llama_forge_agent_fs_test");
+    fn reading_stays_inside_the_folder() {
+        let dir = std::env::temp_dir().join(format!("llama_forge_read_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let root_str = dir.to_string_lossy().into_owned();
+        fs::write(dir.join("hi.txt"), "hello").unwrap();
+        let root = dir.to_string_lossy().into_owned();
 
-        assert!(agent_read_file(root_str.clone(), "../etc/passwd".into()).is_err());
-        assert!(agent_read_file(root_str.clone(), "/etc/passwd".into()).is_err());
-        assert!(agent_delete_file(root_str.clone(), ".".into()).is_err());
-        assert!(agent_delete_file(root_str.clone(), "".into()).is_err());
-        assert!(agent_move_path(root_str.clone(), ".".into(), "sub".into()).is_err());
-
-        agent_write_file(root_str.clone(), "notes/hi.txt".into(), "hello".into()).unwrap();
-        assert_eq!(
-            agent_read_file(root_str.clone(), "notes/hi.txt".into()).unwrap(),
-            "hello"
-        );
-        agent_move_path(root_str.clone(), "notes/hi.txt".into(), "moved.txt".into()).unwrap();
-        assert_eq!(
-            agent_read_file(root_str.clone(), "moved.txt".into()).unwrap(),
-            "hello"
-        );
-        agent_delete_file(root_str.clone(), "moved.txt".into()).unwrap();
-        assert!(agent_read_file(root_str, "moved.txt".into()).is_err());
-
+        assert!(agent_read_file(root.clone(), "../etc/passwd".into()).is_err());
+        assert!(agent_read_file(root.clone(), "/etc/passwd".into()).is_err());
+        assert_eq!(agent_read_file(root, "hi.txt".into()).unwrap(), "hello");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn http_tool_truncates_long_non_ascii_response() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        // Byte 20,000 falls inside an 'é'.
+        let body = format!("a{}", "é".repeat(15_000));
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0u8; 2048]);
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(body.as_bytes()).unwrap();
+        });
+
+        let result = tauri::async_runtime::block_on(execute_http_tool(
+            "GET".into(),
+            url,
+            HashMap::new(),
+            None,
+        ));
+        server.join().unwrap();
+
+        let text = result.unwrap();
+        assert!(text.ends_with("é\n... [truncated]"));
+        assert!(text.len() <= 20_000 + "\n... [truncated]".len());
     }
 }

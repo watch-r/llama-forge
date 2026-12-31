@@ -32,18 +32,18 @@ export const SERVER_STARTUP_PARAMS: LlamaParamDef[] = [
   {
     key: "models_dir",
     flag: "--models-dir",
-    label: "Models Directory (Router Mode)",
+    label: "Models folder",
     description:
-      "Directory of .gguf models for llama-server router mode. When set, models load on demand by name without restarting.",
+      "Folder with your .gguf files. You can then switch models without restarting the server (router mode).",
     type: "text",
-    defaultValue: "~/Projects/python_projects/models",
+    defaultValue: "~/models",
   },
   {
     key: "models_max",
     flag: "--models-max",
-    label: "Max Loaded Models",
+    label: "Models loaded at once",
     description:
-      "Maximum number of models kept resident in memory in router mode (1 swaps models automatically to fit VRAM).",
+      "With 1, switching models unloads the previous one, which needs the least graphics memory.",
     type: "number",
     min: 1,
     max: 4,
@@ -53,18 +53,18 @@ export const SERVER_STARTUP_PARAMS: LlamaParamDef[] = [
   {
     key: "device",
     flag: "--device",
-    label: "Compute Device",
+    label: "Graphics device",
     description:
-      "Backend device name to run inference on (e.g., Vulkan0, Vulkan1, CUDA0). Leave empty for default.",
+      "For example Vulkan0, Vulkan1 or CUDA0. Leave empty to let llama-server choose.",
     type: "text",
-    defaultValue: "Vulkan0",
+    defaultValue: "",
   },
   {
     key: "reasoning",
     flag: "--reasoning",
-    label: "Reasoning Mode",
+    label: "Thinking",
     description:
-      "Enable or disable built-in reasoning / thinking output mode in llama-server.",
+      "Lets models that support it think before they answer.",
     type: "select",
     options: [
       { label: "Off", value: "off" },
@@ -75,9 +75,9 @@ export const SERVER_STARTUP_PARAMS: LlamaParamDef[] = [
   {
     key: "ctx_size",
     flag: "--ctx-size",
-    label: "Context Size (-c)",
+    label: "Context size",
     description:
-      "Token context window size. Larger windows hold more conversation history but significantly increase KV cache VRAM usage.",
+      "How many tokens of conversation the model can see. Larger sizes need noticeably more graphics memory.",
     type: "number",
     min: 512,
     max: 32768,
@@ -87,7 +87,7 @@ export const SERVER_STARTUP_PARAMS: LlamaParamDef[] = [
   {
     key: "gpu_layers",
     flag: "--gpu-layers",
-    label: "GPU Layers (-ngl)",
+    label: "GPU layers",
     description:
       'Layers to offload to GPU: "auto", "all", or an integer from 0 to 99. More layers speed up inference and use more VRAM.',
     type: "text",
@@ -96,7 +96,7 @@ export const SERVER_STARTUP_PARAMS: LlamaParamDef[] = [
   {
     key: "fit",
     flag: "--fit",
-    label: "Auto-Fit Memory (-fit)",
+    label: "Fit to memory automatically",
     description:
       'Automatically adjust offload/context to fit memory. Defaults to "off" so you keep exact manual control over VRAM.',
     type: "select",
@@ -109,7 +109,7 @@ export const SERVER_STARTUP_PARAMS: LlamaParamDef[] = [
   {
     key: "flash_attn",
     flag: "--flash-attn",
-    label: "Flash Attention (-fa)",
+    label: "Flash attention",
     description:
       "Reduces attention memory footprint and speeds up prompt processing on supported GPUs.",
     type: "select",
@@ -123,7 +123,7 @@ export const SERVER_STARTUP_PARAMS: LlamaParamDef[] = [
   {
     key: "cache_type_k",
     flag: "--cache-type-k",
-    label: "KV Cache Key Type (-ctk)",
+    label: "Cache precision, keys",
     description:
       "Precision for Key KV cache. q8_0 or q4_0 cuts VRAM usage with minimal quality loss on long contexts.",
     type: "select",
@@ -137,7 +137,7 @@ export const SERVER_STARTUP_PARAMS: LlamaParamDef[] = [
   {
     key: "cache_type_v",
     flag: "--cache-type-v",
-    label: "KV Cache Value Type (-ctv)",
+    label: "Cache precision, values",
     description:
       "Precision for Value KV cache. Lowering precision saves VRAM; requires Flash Attention for quantized V cache.",
     type: "select",
@@ -151,7 +151,7 @@ export const SERVER_STARTUP_PARAMS: LlamaParamDef[] = [
   {
     key: "batch_size",
     flag: "--batch-size",
-    label: "Batch Size (-b)",
+    label: "Batch size",
     description:
       "Logical maximum batch size for prompt evaluation. Higher values speed up long prompts at modest memory cost.",
     type: "number",
@@ -163,9 +163,9 @@ export const SERVER_STARTUP_PARAMS: LlamaParamDef[] = [
   {
     key: "ubatch_size",
     flag: "--ubatch-size",
-    label: "Micro-Batch Size (-ub)",
+    label: "Micro-batch size",
     description:
-      "Physical micro-batch size processed per GPU pass. Must be <= batch size; lower it if prompt processing OOMs.",
+      "Tokens processed per GPU pass. Must not exceed the batch size; lower it if you run out of memory while the prompt is read.",
     type: "number",
     min: 32,
     max: 4096,
@@ -175,7 +175,7 @@ export const SERVER_STARTUP_PARAMS: LlamaParamDef[] = [
   {
     key: "load_mode",
     flag: "--load-mode",
-    label: "Load Mode (-lm)",
+    label: "Model loading",
     description:
       "Controls how model weights are loaded into memory (mmap, mlock, combined, or direct I/O).",
     type: "select",
@@ -192,7 +192,7 @@ export const SERVER_STARTUP_PARAMS: LlamaParamDef[] = [
   {
     key: "parallel",
     flag: "--parallel",
-    label: "Parallel Slots (-np)",
+    label: "Parallel requests",
     description:
       "Number of concurrent request slots. Each slot divides or multiplies total KV cache memory depending on context.",
     type: "number",
@@ -204,7 +204,7 @@ export const SERVER_STARTUP_PARAMS: LlamaParamDef[] = [
   {
     key: "threads",
     flag: "--threads",
-    label: "CPU Threads (-t)",
+    label: "CPU threads",
     description:
       "CPU threads used for non-offloaded layers. Leave at 0 to let llama-server pick automatically.",
     type: "number",
@@ -271,7 +271,7 @@ export const SAMPLING_PARAMS: LlamaParamDef[] = [
   {
     key: "repeat_penalty",
     flag: "repeat_penalty",
-    label: "Repeat Penalty",
+    label: "Repeat penalty",
     description:
       "Penalize recently generated tokens to reduce looping. 1.0 disables the penalty.",
     type: "number",
@@ -283,7 +283,7 @@ export const SAMPLING_PARAMS: LlamaParamDef[] = [
   {
     key: "presence_penalty",
     flag: "presence_penalty",
-    label: "Presence Penalty",
+    label: "Presence penalty",
     description:
       "Flat penalty applied to tokens that have already appeared, encouraging new topics.",
     type: "number",
@@ -295,7 +295,7 @@ export const SAMPLING_PARAMS: LlamaParamDef[] = [
   {
     key: "frequency_penalty",
     flag: "frequency_penalty",
-    label: "Frequency Penalty",
+    label: "Frequency penalty",
     description:
       "Scales penalty by how often a token has already appeared in the output.",
     type: "number",

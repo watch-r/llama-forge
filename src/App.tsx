@@ -1,18 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Blocks,
+  MessageSquare,
+  Search,
+  Settings,
+  Sparkles,
+  UsersRound,
+} from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import Database from "@tauri-apps/plugin-sql";
 import {
   buildServerArgs,
   computeServerConfigHash,
-  DEFAULT_BINARY_PATH,
   extractModelName,
-  getDefaultParams,
   isRouterMode,
   ParamValue,
   ParamValues,
-  SAMPLING_PARAMS,
-  SERVER_STARTUP_PARAMS,
 } from "./config/llamaParams";
 import {
   createPersona,
@@ -54,6 +58,16 @@ import {
   updateCustomTool,
 } from "./db/customTools";
 import {
+  AgentChange,
+  applyAgentChange,
+  clearAgentChanges,
+  hasPreview,
+  isStaleError,
+  listAgentChanges,
+  previewAgentChange,
+  undoAgentChange,
+} from "./lib/agentChanges";
+import {
   AGENT_TOOLS,
   agentToolRequiresApproval,
   executeAgentTool,
@@ -64,6 +78,13 @@ import {
   executeBuiltinTool,
   isBuiltinToolName,
 } from "./lib/builtinTools";
+import { callMcpTool } from "./lib/mcpTools";
+import {
+  cancelToolBatch,
+  createToolBatch,
+  recordToolResult,
+  ToolBatch,
+} from "./lib/toolBatch";
 import {
   ApiChatMessage,
   ApiToolCall,
@@ -90,7 +111,16 @@ import {
   unloadRouterModel,
   waitForModelStatus,
 } from "./lib/modelsApi";
-import { ChatWorkspace, ToolExecutionCard } from "./components/ChatWorkspace";
+import { ModelFile, pickTuned } from "./lib/tuner";
+import { useTuner } from "./lib/useTuner";
+import { loadSettings, parseSettings, saveSettings } from "./lib/settings";
+import { ChatWorkspace } from "./components/ChatWorkspace";
+import { Command, CommandPalette } from "./components/CommandPalette";
+import { LlamaStatus, LogEntry, ServerBar } from "./components/ServerBar";
+import { ToolExecutionCard } from "./components/ToolCard";
+import { shortModelName } from "./components/ModelPicker";
+import { SetupScreen } from "./components/SetupScreen";
+import { Button, Notice } from "./components/ui";
 import { McpManager } from "./components/McpManager";
 import { SkillsManager } from "./components/SkillsManager";
 import { PersonaManager } from "./components/PersonaManager";
@@ -112,18 +142,12 @@ type DbStatus =
   | { state: "connected"; missing: string[] }
   | { state: "error"; message: string };
 
-type LlamaStatus = "stopped" | "starting" | "running" | "error";
 type LlamaStatusResponse = {
   status: LlamaStatus;
   pid: number | null;
   active_config_hash: string | null;
   port: number | null;
   last_error: string | null;
-};
-
-type LlamaLogPayload = {
-  stream: "stdout" | "stderr" | "system";
-  line: string;
 };
 
 type PersonaNotice = {
@@ -133,6 +157,14 @@ type PersonaNotice = {
 
 type Tab = "chat" | "personas" | "skills" | "mcp" | "settings";
 
+const TABS = [
+  { id: "chat", label: "Chat", icon: MessageSquare },
+  { id: "personas", label: "Personas", icon: UsersRound },
+  { id: "skills", label: "Skills", icon: Sparkles },
+  { id: "mcp", label: "MCP", icon: Blocks },
+  { id: "settings", label: "Settings", icon: Settings },
+] as const;
+
 type RuntimeDefaults = {
   os: string;
   binary_path: string;
@@ -141,8 +173,7 @@ type RuntimeDefaults = {
 };
 
 type PendingToolRun = {
-  sessionId: string;
-  apiMessages: ApiChatMessage[];
+  batch: ToolBatch;
   toolCall: ApiToolCall;
   kind: "mcp" | "agent" | "custom";
   toolInfo: McpToolInfo | null;
@@ -154,14 +185,15 @@ type PendingToolRun = {
 function App() {
   const [activeTab, setActiveTab] = useState<Tab>("chat");
   const [dbStatus, setDbStatus] = useState<DbStatus>({ state: "checking" });
-  const [binaryPath, setBinaryPath] = useState(DEFAULT_BINARY_PATH);
-  const [modelPath, setModelPath] = useState("");
-  const [systemPrompt, setSystemPrompt] = useState("");
-  const [serverFlags, setServerFlags] = useState<ParamValues>(() =>
-    getDefaultParams(SERVER_STARTUP_PARAMS),
+  const [{ settings: saved, firstRun }] = useState(loadSettings);
+  const [binaryPath, setBinaryPath] = useState(saved.binaryPath);
+  const [modelPath, setModelPath] = useState(saved.modelPath);
+  const [systemPrompt, setSystemPrompt] = useState(saved.systemPrompt);
+  const [serverFlags, setServerFlags] = useState<ParamValues>(
+    saved.serverFlags,
   );
-  const [samplerParams, setSamplerParams] = useState<ParamValues>(() =>
-    getDefaultParams(SAMPLING_PARAMS),
+  const [samplerParams, setSamplerParams] = useState<ParamValues>(
+    saved.samplerParams,
   );
   const [startedConfigHash, setStartedConfigHash] = useState<string | null>(
     null,
@@ -178,7 +210,9 @@ function App() {
 
   // Personas
   const [personas, setPersonas] = useState<Persona[]>([]);
-  const [activePersonaId, setActivePersonaId] = useState<string | null>(null);
+  const [activePersonaId, setActivePersonaId] = useState<string | null>(
+    saved.activePersonaId,
+  );
   const [personaError, setPersonaError] = useState<string | null>(null);
   const [personaNotice, setPersonaNotice] = useState<PersonaNotice | null>(null);
 
@@ -187,13 +221,20 @@ function App() {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [models, setModels] = useState<RouterModel[]>([]);
-  const [activeModelId, setActiveModelId] = useState<string | null>(null);
+  const [activeModelId, setActiveModelId] = useState<string | null>(
+    saved.activeModelId,
+  );
   const [reasoningBudget, setReasoningBudget] =
-    useState<ReasoningBudgetPreset>("off");
+    useState<ReasoningBudgetPreset>(saved.reasoningBudget);
   const [streamingText, setStreamingText] = useState<string | null>(null);
+  const [thinkingText, setThinkingText] = useState("");
+  const [streamSessionId, setStreamSessionId] = useState<string | null>(null);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [chatDraft, setChatDraft] = useState("");
   const [chatError, setChatError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const visibleSessionRef = useRef<string | null>(null);
+  visibleSessionRef.current = activeSessionId;
 
   // Skills, Custom Tools, Agent Mode & Built-in Tools (built-in tools default OFF)
   const [skills, setSkills] = useState<Skill[]>([]);
@@ -201,13 +242,14 @@ function App() {
   const [skillError, setSkillError] = useState<string | null>(null);
   const [attachedSkillIds, setAttachedSkillIds] = useState<string[]>([]);
   const [enabledBuiltinToolIds, setEnabledBuiltinToolIds] = useState<string[]>(
-    [],
+    saved.enabledBuiltinToolIds,
   );
   const [disabledMcpToolNames, setDisabledMcpToolNames] = useState<string[]>(
-    [],
+    saved.disabledMcpToolNames,
   );
+  const [setupDone, setSetupDone] = useState(saved.setupDone);
   const [agentModeEnabled, setAgentModeEnabled] = useState(false);
-  const [agentRootPath, setAgentRootPath] = useState("");
+  const [agentRootPath, setAgentRootPath] = useState(saved.agentRootPath);
 
   // MCP
   const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
@@ -220,10 +262,16 @@ function App() {
   const [mcpError, setMcpError] = useState<string | null>(null);
   const [toolCards, setToolCards] = useState<ToolExecutionCard[]>([]);
   const pendingToolsRef = useRef<Record<string, PendingToolRun>>({});
+  const [agentChanges, setAgentChanges] = useState<AgentChange[]>([]);
+  const toolBatchRef = useRef<ToolBatch | null>(null);
 
   // Logs & UI
-  const [logs, setLogs] = useState<LlamaLogPayload[]>([]);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
   const [busy, setBusy] = useState(false);
+  const tuner = useTuner();
+  const locked = busy || tuner.running;
+  const [logOpen, setLogOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
   const routerMode = useMemo(() => isRouterMode(serverFlags), [serverFlags]);
   const currentConfigHash = useMemo(
@@ -237,6 +285,50 @@ function App() {
     isServerActive &&
     startedConfigHash !== null &&
     currentConfigHash !== startedConfigHash;
+
+  useEffect(() => {
+    saveSettings({
+      binaryPath,
+      modelPath,
+      systemPrompt,
+      serverFlags,
+      samplerParams,
+      activePersonaId,
+      activeModelId,
+      reasoningBudget,
+      enabledBuiltinToolIds,
+      disabledMcpToolNames,
+      agentRootPath,
+      setupDone,
+    });
+  }, [
+    binaryPath,
+    modelPath,
+    systemPrompt,
+    serverFlags,
+    samplerParams,
+    activePersonaId,
+    activeModelId,
+    reasoningBudget,
+    enabledBuiltinToolIds,
+    disabledMcpToolNames,
+    agentRootPath,
+    setupDone,
+  ]);
+
+  const refreshAgentChanges = useCallback(async () => {
+    try {
+      setAgentChanges(
+        agentRootPath.trim() ? await listAgentChanges(agentRootPath) : [],
+      );
+    } catch {
+      setAgentChanges([]); // Outside Tauri, or the folder is gone
+    }
+  }, [agentRootPath]);
+
+  useEffect(() => {
+    void refreshAgentChanges();
+  }, [refreshAgentChanges]);
 
   const activePersona = useMemo(
     () => personas.find((p) => p.id === activePersonaId) ?? null,
@@ -319,6 +411,34 @@ function App() {
     }
   }, [loadData]);
 
+  /** Windows and macOS use other paths and devices than the built-in defaults. */
+  const applySystemDefaults = useCallback(async () => {
+    try {
+      const defaults = await invoke<RuntimeDefaults>("get_runtime_defaults");
+      if (defaults.os !== "windows" && defaults.os !== "macos") return;
+      setBinaryPath(defaults.binary_path);
+      setServerFlags((prev) => ({
+        ...prev,
+        models_dir: defaults.models_dir,
+        device: defaults.device,
+      }));
+    } catch {
+      // Ignore outside Tauri runtime
+    }
+  }, []);
+
+  const handleResetSettings = () => {
+    const defaults = parseSettings(null);
+    setBinaryPath(defaults.binaryPath);
+    setModelPath(defaults.modelPath);
+    setServerFlags(defaults.serverFlags);
+    setSamplerParams(defaults.samplerParams);
+    setActivePersonaId(null);
+    setSystemPrompt("");
+    setPersonaNotice(null);
+    void applySystemDefaults();
+  };
+
   const refreshStatus = useCallback(async () => {
     try {
       const status = await invoke<LlamaStatusResponse>("get_llama_status");
@@ -335,22 +455,9 @@ function App() {
   useEffect(() => {
     void checkDatabase();
     void refreshStatus();
-    void invoke<RuntimeDefaults>("get_runtime_defaults")
-      .then((defaults) => {
-        if (defaults.os === "windows" || defaults.os === "macos") {
-          setBinaryPath(defaults.binary_path);
-          setServerFlags((prev) => ({
-            ...prev,
-            models_dir: defaults.models_dir,
-            device: defaults.device,
-          }));
-        }
-      })
-      .catch(() => {
-        // Ignore outside Tauri runtime
-      });
+    if (firstRun) void applySystemDefaults(); // later runs keep what was saved
 
-    const unlistenPromise = listen<LlamaLogPayload>("llama-log", (event) => {
+    const unlistenPromise = listen<LogEntry>("llama-log", (event) => {
       setLogs((prev) => [...prev.slice(-499), event.payload]);
     });
 
@@ -362,7 +469,7 @@ function App() {
       window.clearInterval(interval);
       void unlistenPromise.then((unlisten) => unlisten());
     };
-  }, [checkDatabase, refreshStatus]);
+  }, [checkDatabase, refreshStatus, applySystemDefaults, firstRun]);
 
   const refreshModels = useCallback(
     async (portOverride?: number) => {
@@ -506,6 +613,7 @@ function App() {
   );
 
   const handleStart = async () => {
+    if (tuner.running) return; // it would distort the measurement
     setBusy(true);
     setPersonaNotice(null);
     const launchHash = currentConfigHash;
@@ -555,6 +663,33 @@ function App() {
     }
   };
 
+  const handleStartTuning = async (model: ModelFile) => {
+    if (isServerActive) await handleStop();
+    await tuner.start(binaryPath, model, serverFlags);
+  };
+
+  const handleSaveTunedPersona = async (model: ModelFile, flags: ParamValues) => {
+    try {
+      const names = new Set(personas.map((p) => p.name));
+      const base = `${model.id} tuned`;
+      let name = base;
+      for (let n = 2; names.has(name); n++) name = `${base} ${n}`;
+      const created = await createPersona({
+        name,
+        description: "Tuned for this computer",
+        model_path: routerMode ? model.id : model.path,
+        system_prompt: "",
+        server_flags: { ...serverFlags, ...pickTuned(flags) },
+        sampler_params: { ...samplerParams },
+      });
+      setPersonas((prev) => [created, ...prev]);
+      setPersonaError(null);
+    } catch (err) {
+      setPersonaError(err instanceof Error ? err.message : String(err));
+      throw err;
+    }
+  };
+
   const handleRestart = async () => {
     await handleStop();
     await handleStart();
@@ -587,9 +722,7 @@ function App() {
         setStartedConfigHash(null);
         setPersonaNotice({
           kind: "restart",
-          message: `Switched to "${persona.name}". Server stopped because Group A server flags changed${
-            isRouterMode(persona.server_flags) ? "" : " (or model changed)"
-          }. Click "Start Server" to launch with this Persona's config.`,
+          message: `Switched to "${persona.name}". The server stopped because this persona uses different startup settings. Start it again to continue.`,
         });
       } catch (err) {
         setServer((prev) => ({
@@ -607,13 +740,13 @@ function App() {
       setPersonaNotice({
         kind: "applied",
         message: isRouterMode(persona.server_flags)
-          ? `Applied "${persona.name}". Router mode keeps llama-server running; model swaps automatically on the next request.`
-          : `Applied "${persona.name}". Server config matches — kept llama-server running and updated system prompt and Group B sampling parameters.`,
+          ? `Using "${persona.name}". Its model loads with your next message.`
+          : `Using "${persona.name}" from your next message on.`,
       });
     } else {
       setPersonaNotice({
         kind: "applied",
-        message: `Loaded "${persona.name}". Click "Start" to launch llama-server.`,
+        message: `Using "${persona.name}". Start the server to chat.`,
       });
     }
   };
@@ -679,7 +812,7 @@ function App() {
 
     await handleCreatePersona({
       name,
-      description: "Cloned from current settings",
+      description: "Saved from my setup",
       model_path: modelPath,
       system_prompt: systemPrompt,
       server_flags: { ...serverFlags },
@@ -687,7 +820,7 @@ function App() {
     });
     setPersonaNotice({
       kind: "applied",
-      message: `Saved current settings as Persona "${name}".`,
+      message: `Saved your current setup as "${name}".`,
     });
   };
 
@@ -709,6 +842,7 @@ function App() {
   };
 
   const handleDeleteSession = async (sessionId: string) => {
+    if (activeSessionId === sessionId) discardToolBatch();
     try {
       await deleteSession(sessionId);
       setSessions((prev) => {
@@ -916,6 +1050,13 @@ function App() {
     });
   };
 
+  /** A reply can finish after you open another chat; it must not appear there. */
+  const showMessage = (msg: ChatMessage) => {
+    if (msg.session_id === visibleSessionRef.current) {
+      setMessages((prev) => [...prev, msg]);
+    }
+  };
+
   const runCompletionRound = async (
     sessionId: string,
     apiMessages: ApiChatMessage[],
@@ -966,7 +1107,9 @@ function App() {
     const controller = new AbortController();
     abortRef.current = controller;
     setIsStreaming(true);
+    setStreamSessionId(sessionId);
     setStreamingText("");
+    setThinkingText("");
 
     const startedAt = performance.now();
     let accumulated = "";
@@ -984,6 +1127,7 @@ function App() {
           accumulated += token;
           setStreamingText(accumulated);
         },
+        onThinking: (token) => setThinkingText((prev) => prev + token),
       });
 
       if (result.content.trim().length > 0) {
@@ -993,7 +1137,7 @@ function App() {
           content: result.content,
           metrics: result.metrics,
         });
-        setMessages((prev) => [...prev, assistantMsg]);
+        showMessage(assistantMsg);
       }
 
       if (result.toolCalls.length > 0) {
@@ -1003,10 +1147,12 @@ function App() {
           tool_calls: result.toolCalls,
         };
         const nextHistory = [...apiMessages, assistantToolTurn];
-        const autoResults: ApiChatMessage[] = [];
-        let hasPending = false;
+        const batch = createToolBatch(sessionId, nextHistory, result.toolCalls);
+        toolBatchRef.current = batch;
+        let continuation: ApiChatMessage[] | null = null;
 
         for (const tc of result.toolCalls) {
+          if (batch.cancelled) break;
           const cardId = tc.id;
 
           if (isBuiltinToolName(tc.function.name)) {
@@ -1029,12 +1175,7 @@ function App() {
                   durationMs,
                 },
               ]);
-              autoResults.push({
-                role: "tool",
-                tool_call_id: tc.id,
-                name: tc.function.name,
-                content: outputStr,
-              });
+              continuation = recordToolResult(batch, tc.id, outputStr);
             } catch (err) {
               const errMsg = err instanceof Error ? err.message : String(err);
               setToolCards((prev) => [
@@ -1049,12 +1190,11 @@ function App() {
                   durationMs: Math.round(performance.now() - t0),
                 },
               ]);
-              autoResults.push({
-                role: "tool",
-                tool_call_id: tc.id,
-                name: tc.function.name,
-                content: JSON.stringify({ error: errMsg }),
-              });
+              continuation = recordToolResult(
+                batch,
+                tc.id,
+                JSON.stringify({ error: errMsg }),
+              );
             }
             continue;
           }
@@ -1082,12 +1222,7 @@ function App() {
                     durationMs,
                   },
                 ]);
-                autoResults.push({
-                  role: "tool",
-                  tool_call_id: tc.id,
-                  name: tc.function.name,
-                  content: outputStr,
-                });
+                continuation = recordToolResult(batch, tc.id, outputStr);
               } catch (err) {
                 const errMsg = err instanceof Error ? err.message : String(err);
                 setToolCards((prev) => [
@@ -1102,18 +1237,15 @@ function App() {
                     durationMs: Math.round(performance.now() - t0),
                   },
                 ]);
-                autoResults.push({
-                  role: "tool",
-                  tool_call_id: tc.id,
-                  name: tc.function.name,
-                  content: JSON.stringify({ error: errMsg }),
-                });
+                continuation = recordToolResult(
+                  batch,
+                  tc.id,
+                  JSON.stringify({ error: errMsg }),
+                );
               }
             } else {
-              hasPending = true;
               pendingToolsRef.current[cardId] = {
-                sessionId,
-                apiMessages: nextHistory,
+                batch,
                 toolCall: tc,
                 kind: "agent",
                 toolInfo: null,
@@ -1131,6 +1263,7 @@ function App() {
                   status: "pending",
                 },
               ]);
+              void loadPreview(cardId);
             }
             continue;
           }
@@ -1139,10 +1272,8 @@ function App() {
             const matchedCustom =
               customTools.find((t) => t.namespaced_name === tc.function.name) ??
               null;
-            hasPending = true;
             pendingToolsRef.current[cardId] = {
-              sessionId,
-              apiMessages: nextHistory,
+              batch,
               toolCall: tc,
               kind: "custom",
               toolInfo: null,
@@ -1190,11 +1321,11 @@ function App() {
             ]);
             const t0 = performance.now();
             try {
-              const out = await invoke<unknown>("mcp_call_tool", {
-                id: owningServer.id,
-                tool_name: toolInfo.name,
-                arguments_json: tc.function.arguments || "{}",
-              });
+              const out = await callMcpTool(
+                owningServer.id,
+                toolInfo.name,
+                tc.function.arguments || "{}",
+              );
               const outputStr =
                 typeof out === "string" ? out : JSON.stringify(out, null, 2);
               const durationMs = Math.round(performance.now() - t0);
@@ -1205,12 +1336,7 @@ function App() {
                     : c,
                 ),
               );
-              autoResults.push({
-                role: "tool",
-                tool_call_id: tc.id,
-                name: tc.function.name,
-                content: outputStr,
-              });
+              continuation = recordToolResult(batch, tc.id, outputStr);
             } catch (err) {
               const errMsg = err instanceof Error ? err.message : String(err);
               setToolCards((prev) =>
@@ -1225,18 +1351,15 @@ function App() {
                     : c,
                 ),
               );
-              autoResults.push({
-                role: "tool",
-                tool_call_id: tc.id,
-                name: tc.function.name,
-                content: JSON.stringify({ error: errMsg }),
-              });
+              continuation = recordToolResult(
+                batch,
+                tc.id,
+                JSON.stringify({ error: errMsg }),
+              );
             }
           } else {
-            hasPending = true;
             pendingToolsRef.current[cardId] = {
-              sessionId,
-              apiMessages: nextHistory,
+              batch,
               toolCall: tc,
               kind: "mcp",
               toolInfo,
@@ -1257,11 +1380,12 @@ function App() {
           }
         }
 
-        if (!hasPending && autoResults.length > 0) {
+        // Null while approvals are outstanding; the last one answered continues the chat
+        if (continuation && !batch.cancelled) {
           abortRef.current = null;
           setIsStreaming(false);
           setStreamingText(null);
-          await runCompletionRound(sessionId, [...nextHistory, ...autoResults]);
+          await runCompletionRound(sessionId, continuation);
           return;
         }
       }
@@ -1274,7 +1398,7 @@ function App() {
             content: accumulated,
             metrics: { total_ms: Math.round(performance.now() - startedAt) },
           });
-          setMessages((prev) => [...prev, partialMsg]);
+          showMessage(partialMsg);
         }
       } else {
         setChatError(err instanceof Error ? err.message : String(err));
@@ -1286,27 +1410,104 @@ function App() {
     }
   };
 
+  const updateCard = (cardId: string, patch: Partial<ToolExecutionCard>) =>
+    setToolCards((prev) =>
+      prev.map((c) => (c.id === cardId ? { ...c, ...patch } : c)),
+    );
+
+  /** Shows on the card what approving would do to the file as it is now. */
+  const loadPreview = async (cardId: string) => {
+    const pending = pendingToolsRef.current[cardId];
+    if (pending?.kind !== "agent") return;
+    const { name, arguments: args } = pending.toolCall.function;
+    if (!hasPreview(name)) return;
+    try {
+      const preview = await previewAgentChange(
+        pending.agentRoot ?? "",
+        name,
+        args || "{}",
+      );
+      if (pendingToolsRef.current[cardId] !== pending) return;
+      updateCard(cardId, { preview, previewError: undefined });
+    } catch (err) {
+      if (pendingToolsRef.current[cardId] !== pending) return;
+      updateCard(cardId, {
+        preview: undefined,
+        previewError: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  /** One change can alter what the other waiting ones would do. */
+  const refreshAfterChange = () => {
+    void refreshAgentChanges();
+    for (const id of Object.keys(pendingToolsRef.current)) void loadPreview(id);
+  };
+
+  const handleUndoChange = async (changeId: string) => {
+    try {
+      await undoAgentChange(changeId);
+      setToolCards((prev) =>
+        prev.map((c) => (c.changeId === changeId ? { ...c, undone: true } : c)),
+      );
+    } finally {
+      refreshAfterChange();
+    }
+  };
+
+  const handleClearChanges = async () => {
+    try {
+      await clearAgentChanges(agentRootPath);
+      setToolCards((prev) => prev.map((c) => ({ ...c, changeId: null })));
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : String(err));
+    }
+    void refreshAgentChanges();
+  };
+
+  /** Drops unanswered tool calls so they can't continue a turn the user moved on from. */
+  const discardToolBatch = () => {
+    if (toolBatchRef.current) cancelToolBatch(toolBatchRef.current);
+    toolBatchRef.current = null;
+    pendingToolsRef.current = {};
+    setToolCards([]);
+  };
+
+  const finishToolCall = async (pending: PendingToolRun, content: string) => {
+    const continuation = recordToolResult(
+      pending.batch,
+      pending.toolCall.id,
+      content,
+    );
+    if (continuation) {
+      await runCompletionRound(pending.batch.sessionId, continuation);
+    }
+  };
+
   const handleApproveToolCall = async (cardId: string) => {
     const pending = pendingToolsRef.current[cardId];
     if (!pending) return;
     delete pendingToolsRef.current[cardId];
-
-    setToolCards((prev) =>
-      prev.map((c) => (c.id === cardId ? { ...c, status: "running" } : c)),
-    );
+    // The version on screen when Approve was clicked; Rust refuses any other
+    const reviewed = toolCards.find((c) => c.id === cardId)?.preview ?? null;
+    updateCard(cardId, { status: "running", stale: false });
 
     const t0 = performance.now();
     let contentStr = "";
+    let changeId: string | null = null;
     try {
       if (pending.kind === "agent") {
         if (!pending.agentRoot) {
           throw new Error("No Agent folder attached.");
         }
-        contentStr = await executeAgentTool(
+        const applied = await applyAgentChange(
           pending.agentRoot,
           pending.toolCall.function.name,
           pending.toolCall.function.arguments || "{}",
+          reviewed,
         );
+        contentStr = applied.message;
+        changeId = applied.change_id;
       } else if (pending.kind === "custom") {
         if (!pending.customTool) {
           throw new Error(
@@ -1340,11 +1541,11 @@ function App() {
             `Tool '${pending.toolCall.function.name}' is not connected.`,
           );
         }
-        const out = await invoke<unknown>("mcp_call_tool", {
-          id: pending.server.id,
-          tool_name: pending.toolInfo.name,
-          arguments_json: pending.toolCall.function.arguments || "{}",
-        });
+        const out = await callMcpTool(
+          pending.server.id,
+          pending.toolInfo.name,
+          pending.toolCall.function.arguments || "{}",
+        );
         contentStr =
           typeof out === "string" ? out : JSON.stringify(out, null, 2);
       }
@@ -1352,11 +1553,19 @@ function App() {
       setToolCards((prev) =>
         prev.map((c) =>
           c.id === cardId
-            ? { ...c, status: "done", output: contentStr, durationMs }
+            ? { ...c, status: "done", output: contentStr, durationMs, changeId }
             : c,
         ),
       );
     } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (reviewed && isStaleError(message) && !pending.batch.cancelled) {
+        // Ask again with a fresh preview instead of failing the tool
+        pendingToolsRef.current[cardId] = pending;
+        updateCard(cardId, { status: "pending", stale: true, preview: undefined });
+        void loadPreview(cardId);
+        return;
+      }
       contentStr = JSON.stringify({
         error: err instanceof Error ? err.message : String(err),
       });
@@ -1374,15 +1583,8 @@ function App() {
       );
     }
 
-    await runCompletionRound(pending.sessionId, [
-      ...pending.apiMessages,
-      {
-        role: "tool",
-        tool_call_id: pending.toolCall.id,
-        name: pending.toolCall.function.name,
-        content: contentStr,
-      },
-    ]);
+    if (pending.kind === "agent") refreshAfterChange();
+    await finishToolCall(pending, contentStr);
   };
 
   const handleRejectToolCall = async (cardId: string) => {
@@ -1402,18 +1604,13 @@ function App() {
       ),
     );
 
-    await runCompletionRound(pending.sessionId, [
-      ...pending.apiMessages,
-      {
-        role: "tool",
-        tool_call_id: pending.toolCall.id,
-        name: pending.toolCall.function.name,
-        content: JSON.stringify({
-          status: "rejected",
-          reason: "User rejected tool execution.",
-        }),
-      },
-    ]);
+    await finishToolCall(
+      pending,
+      JSON.stringify({
+        status: "rejected",
+        reason: "User rejected tool execution.",
+      }),
+    );
   };
 
   const handleSendMessage = async (text: string) => {
@@ -1426,6 +1623,8 @@ function App() {
       return;
     }
     setChatError(null);
+    // Clear the previous turn's tool cards and drop any still awaiting approval
+    discardToolBatch();
 
     let sessionId = activeSessionId;
     let history = messages;
@@ -1488,8 +1687,6 @@ function App() {
         updatedHistory,
       );
 
-      // Clear previous turn's finished tool cards so they never linger on unrelated messages
-      setToolCards([]);
       setAttachedSkillIds([]);
 
       await runCompletionRound(sessionId, apiMessages);
@@ -1511,7 +1708,7 @@ function App() {
     }
     abortRef.current?.abort();
     setChatError(null);
-    setToolCards([]);
+    discardToolBatch();
 
     try {
       await updateMessageContent(msg.id, newContent);
@@ -1545,311 +1742,399 @@ function App() {
     }
   };
 
-  const statusBadgeClass =
-    server.status === "running"
-      ? "bg-emerald-500/12 text-emerald-300 border border-emerald-400/20"
-      : server.status === "starting"
-        ? "bg-amber-500/12 text-amber-300 border border-amber-400/20"
-        : server.status === "error"
-          ? "bg-rose-500/12 text-rose-300 border border-rose-400/20"
-          : "bg-white/[0.06] text-zinc-300 border border-white/10";
+  const openSession = (id: string) => {
+    if (id !== activeSessionId) {
+      setActiveSessionId(id);
+      setChatError(null);
+      discardToolBatch();
+    }
+    setActiveTab("chat");
+  };
+
+  const startNewChat = () => {
+    setActiveTab("chat");
+    discardToolBatch();
+    setAttachedSkillIds([]);
+    // An unused chat is already a new chat
+    if (activeSessionId && messages.length === 0 && !isStreaming) return;
+    void handleNewSession();
+  };
+
+  const selectModel = (modelId: string) => {
+    setActiveModelId(modelId);
+    setActivePersonaId(null);
+  };
+
+  const buildCommands = (): Command[] => [
+    ...personas.map((p) => ({
+      id: `persona-${p.id}`,
+      group: "Persona",
+      label: p.name,
+      hint: p.id === activePersonaId ? "In use" : shortModelName(p.model_path),
+      run: () => void handleActivatePersona(p),
+    })),
+    ...models.map((m) => ({
+      id: `model-${m.id}`,
+      group: "Model",
+      label: shortModelName(m.id),
+      hint:
+        m.id === activeModelId && !activePersonaId
+          ? "In use"
+          : m.status === "loaded"
+            ? "Loaded"
+            : undefined,
+      run: () => selectModel(m.id),
+    })),
+    { id: "new-chat", group: "Action", label: "New chat", hint: "Ctrl N", run: startNewChat },
+    isServerActive
+      ? { id: "stop", group: "Action", label: "Stop server", run: () => void handleStop() }
+      : { id: "start", group: "Action", label: "Start server", run: () => void handleStart() },
+    ...(isServerActive
+      ? [{ id: "restart", group: "Action", label: "Restart server", run: () => void handleRestart() }]
+      : []),
+    {
+      id: "log",
+      group: "Action",
+      label: logOpen ? "Hide server log" : "Show server log",
+      run: () => setLogOpen(!logOpen),
+    },
+    ...TABS.map((t, i) => ({
+      id: `tab-${t.id}`,
+      group: "Go to",
+      label: t.label,
+      hint: `Ctrl ${i + 1}`,
+      run: () => setActiveTab(t.id),
+    })),
+    ...sessions.map((s) => ({
+      id: `chat-${s.id}`,
+      group: "Chat",
+      label: s.title,
+      run: () => openSession(s.id),
+    })),
+  ];
+
+  // Rebound every render so shortcuts always see current state
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      const tab = TABS[Number(e.key) - 1];
+      if (e.key === "k") setPaletteOpen((open) => !open);
+      else if (e.key === "n") startNewChat();
+      else if (tab) setActiveTab(tab.id);
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  // Confirmations clear themselves; anything needing action stays
+  useEffect(() => {
+    if (personaNotice?.kind !== "applied") return;
+    const timer = window.setTimeout(() => setPersonaNotice(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [personaNotice]);
+
+  const dbProblem =
+    dbStatus.state === "error"
+      ? `Your saved chats and settings could not be opened: ${dbStatus.message}`
+      : dbStatus.state === "connected" && dbStatus.missing.length > 0
+        ? `The database is missing tables: ${dbStatus.missing.join(", ")}`
+        : null;
 
   return (
-    <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#101318] text-[#e6e9ef]">
-      <header className="shrink-0 border-b border-white/[0.07] bg-[#161a22] px-4 py-2.5 flex items-center justify-between gap-3 z-30">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="h-7 w-7 rounded-xl bg-[#00513b] border border-[#7fdcb4]/30 flex items-center justify-center shrink-0">
-            <span className="h-2.5 w-2.5 rounded-full bg-[#7fdcb4]" />
-          </div>
-          <h1 className="text-sm font-semibold tracking-tight text-zinc-50 shrink-0">
-            llama-forge
-          </h1>
-          <span className="hidden sm:inline-block h-3.5 w-px bg-white/10 shrink-0" />
-          <p className="hidden sm:block text-[11px] font-mono text-zinc-400 truncate">
-            {dbStatus.state === "checking"
-              ? "db checking..."
-              : dbStatus.state === "error"
-                ? `db error`
-                : dbStatus.missing.length === 0
-                  ? `sqlite ready`
-                  : `missing: ${dbStatus.missing.join(", ")}`}
-            {routerMode ? " · router" : ""}
-          </p>
-        </div>
-
-        <nav className="flex items-center gap-1 rounded-full border border-white/[0.08] bg-[#101318] p-1 shrink-0">
-          {(["chat", "personas", "skills", "mcp", "settings"] as Tab[]).map(
-            (tab) => (
-              <button
-                key={tab}
-                type="button"
-                onClick={() => setActiveTab(tab)}
-                className={`rounded-full px-3.5 py-1 text-xs font-medium capitalize cursor-pointer transition-all active:scale-[0.97] whitespace-nowrap ${
-                  activeTab === tab
-                    ? "bg-[#263442] text-[#9bf8cf] shadow-sm"
-                    : "text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05]"
-                }`}
-              >
-                {tab === "settings"
-                  ? "Settings & Server"
-                  : tab === "mcp"
-                    ? "MCP"
-                    : tab === "skills"
-                      ? "Skills & Tools"
-                      : tab}
-              </button>
-            ),
-          )}
-        </nav>
-
-        <span
-          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium capitalize shrink-0 ${statusBadgeClass}`}
+    <div className="flex h-screen flex-col overflow-clip">
+      <div className="flex min-h-0 flex-1">
+        <nav
+          aria-label="Main"
+          className="flex w-[4.75rem] shrink-0 flex-col gap-1 border-r border-line bg-panel px-1.5 py-2"
         >
-          <span
-            className={`h-1.5 w-1.5 rounded-full ${
-              server.status === "running"
-                ? "bg-emerald-400"
-                : server.status === "starting"
-                  ? "bg-amber-400 animate-pulse"
-                  : server.status === "error"
-                    ? "bg-rose-400"
-                    : "bg-zinc-400"
-            }`}
-          />
-          {server.status}
-          {server.pid ? ` · Pid ${server.pid}` : ""}
-        </span>
-      </header>
-
-      {(isConfigDirty || personaNotice) && (
-        <div className="shrink-0 px-4 pt-2.5 space-y-2 bg-[#111418]">
-          {isConfigDirty && (
-            <div
-              role="alert"
-              className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-amber-200 animate-msg-in"
-            >
-              <p className="text-xs font-medium">
-                Server parameters changed — stop and restart server to apply
-              </p>
-              <button
-                type="button"
-                onClick={() => void handleStop()}
-                className="shrink-0 rounded-lg bg-amber-500 px-3 py-1 text-xs font-semibold text-zinc-950 hover:bg-amber-400 cursor-pointer transition-colors"
-              >
-                Stop Server
-              </button>
-            </div>
-          )}
-
-          {personaNotice && (
-            <div
-              role={personaNotice.kind === "restart" ? "alert" : "status"}
-              className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs animate-msg-in ${
-                personaNotice.kind === "restart"
-                  ? "border-amber-500/40 bg-amber-500/10 text-amber-200"
-                  : "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
+          {TABS.map(({ id, label, icon: Icon }, i) => (
+            <button
+              key={id}
+              type="button"
+              aria-current={activeTab === id ? "page" : undefined}
+              title={`${label} (Ctrl ${i + 1})`}
+              onClick={() => setActiveTab(id)}
+              className={`flex h-14 flex-col items-center justify-center gap-1 rounded-md text-xs transition-colors ${
+                activeTab === id
+                  ? "bg-straw-soft font-semibold text-straw-ink"
+                  : "text-dim hover:bg-raised hover:text-ink"
               }`}
             >
-              <p className="font-medium">{personaNotice.message}</p>
-              <div className="flex items-center gap-2 shrink-0">
-                {personaNotice.kind === "restart" && (
-                  <button
-                    type="button"
-                    onClick={() => void handleStart()}
-                    disabled={busy || (!routerMode && !modelPath.trim())}
-                    className="rounded-lg bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-40 cursor-pointer transition-colors"
-                  >
-                    Start Server
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setPersonaNotice(null)}
-                  className="text-xs opacity-75 hover:opacity-100 cursor-pointer"
+              <Icon size={19} aria-hidden />
+              {label}
+            </button>
+          ))}
+          <div className="mt-auto flex justify-center">
+            <button
+              type="button"
+              title="Switch model, persona or chat (Ctrl K)"
+              onClick={() => setPaletteOpen(true)}
+              className="flex h-14 w-full flex-col items-center justify-center gap-1 rounded-md text-xs text-dim transition-colors hover:bg-raised hover:text-ink"
+            >
+              <Search size={19} aria-hidden />
+              Switch
+            </button>
+          </div>
+        </nav>
+
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {(dbProblem || personaNotice) && (
+            <div className="shrink-0 space-y-2 border-b border-line p-2">
+              {dbProblem && (
+                <Notice
+                  tone="bad"
+                  action={<Button onClick={() => void checkDatabase()}>Try again</Button>}
                 >
-                  Dismiss
-                </button>
-              </div>
+                  {dbProblem}
+                </Notice>
+              )}
+              {personaNotice && (
+                <Notice
+                  tone={personaNotice.kind === "restart" ? "warn" : "info"}
+                  action={
+                    <div className="flex gap-2">
+                      {personaNotice.kind === "restart" && (
+                        <Button
+                          variant="primary"
+                          disabled={locked || (!routerMode && !modelPath.trim())}
+                          onClick={() => void handleStart()}
+                        >
+                          Start server
+                        </Button>
+                      )}
+                      <Button variant="ghost" onClick={() => setPersonaNotice(null)}>
+                        Dismiss
+                      </Button>
+                    </div>
+                  }
+                >
+                  {personaNotice.message}
+                </Notice>
+              )}
             </div>
           )}
-        </div>
-      )}
 
-      {activeTab === "chat" && (
-        <ChatWorkspace
-          sessions={sessions}
-          activeSessionId={activeSessionId}
-          messages={messages}
-          toolCards={toolCards}
-          streamingText={streamingText}
-          isStreaming={isStreaming}
-          chatError={chatError}
-          personas={personas}
-          activePersonaId={activePersonaId}
-          systemPrompt={activePersona?.system_prompt ?? systemPrompt}
-          ctxSize={Number(serverFlags.ctx_size ?? 4096)}
-          models={models}
-          activeModelId={activeModelId}
-          reasoningBudget={reasoningBudget}
-          enabledBuiltinToolIds={enabledBuiltinToolIds}
-          customTools={customTools}
-          mcpTools={availableMcpTools}
-          disabledMcpToolNames={disabledMcpToolNames}
-          agentModeEnabled={agentModeEnabled}
-          agentRootPath={agentRootPath}
-          skills={skills}
-          attachedSkillIds={attachedSkillIds}
-          serverStatus={server.status}
-          serverPort={server.port ?? DEFAULT_PORT}
-          serverBusy={busy}
-          isConfigDirty={isConfigDirty}
-          onSelectSession={(id) => {
-            setActiveSessionId(id);
-            setToolCards([]);
-          }}
-          onNewSession={() => {
-            setToolCards([]);
-            setAttachedSkillIds([]);
-            void handleNewSession();
-          }}
-          onDeleteSession={(id) => void handleDeleteSession(id)}
-          onSelectPersona={(persona) => void handleActivatePersona(persona)}
-          onSelectModel={(modelId) => {
-            setActiveModelId(modelId);
-            setActivePersonaId(null);
-          }}
-          onRefreshModels={() => void refreshModels()}
-          onLoadModel={handleLoadModel}
-          onUnloadModel={handleUnloadModel}
-          onReasoningBudgetChange={setReasoningBudget}
-          onToggleBuiltinTool={(toolId) =>
-            setEnabledBuiltinToolIds((prev) =>
-              prev.includes(toolId)
-                ? prev.filter((id) => id !== toolId)
-                : [...prev, toolId],
-            )
-          }
-          onToggleCustomTool={(tool) => void handleToggleCustomTool(tool)}
-          onToggleMcpTool={(name) =>
-            setDisabledMcpToolNames((prev) =>
-              prev.includes(name)
-                ? prev.filter((n) => n !== name)
-                : [...prev, name],
-            )
-          }
-          onToggleAgentMode={() => setAgentModeEnabled((v) => !v)}
-          onSetAgentRootPath={setAgentRootPath}
-          onDisableAllTools={() => {
-            setEnabledBuiltinToolIds([]);
-            setAgentModeEnabled(false);
-            setDisabledMcpToolNames(
-              availableMcpTools.map((t) => t.namespaced_name),
-            );
-          }}
-          onToggleSkill={(skill) => void handleToggleSkillEnabled(skill)}
-          onAttachSkill={(skillId) =>
-            setAttachedSkillIds((prev) =>
-              prev.includes(skillId) ? prev : [...prev, skillId],
-            )
-          }
-          onDetachSkill={(skillId) =>
-            setAttachedSkillIds((prev) => prev.filter((id) => id !== skillId))
-          }
-          onDismissToolCard={(cardId) =>
-            setToolCards((prev) => prev.filter((c) => c.id !== cardId))
-          }
-          onApproveToolCall={(id) => void handleApproveToolCall(id)}
-          onRejectToolCall={(id) => void handleRejectToolCall(id)}
-          onEditMessage={(msg, content) => void handleEditMessage(msg, content)}
-          onStartServer={() => void handleStart()}
-          onStopServer={() => void handleStop()}
-          onSendMessage={(text) => void handleSendMessage(text)}
-          onStopGeneration={handleStopGeneration}
-        />
-      )}
+        {activeTab === "chat" && !setupDone && (
+          <SetupScreen
+            binaryPath={binaryPath}
+            modelsDir={String(serverFlags.models_dir ?? "")}
+            serverRunning={isServerActive}
+            busy={locked}
+            onBinaryPathChange={setBinaryPath}
+            onModelsDirChange={(v) => handleServerFlagChange("models_dir", v)}
+            onFinish={() => {
+              setSetupDone(true);
+              if (isServerActive) void handleRestart();
+              else void handleStart();
+            }}
+            onSkip={() => setSetupDone(true)}
+          />
+        )}
 
-      {activeTab === "skills" && (
-        <SkillsManager
-          skills={skills}
-          customTools={customTools}
-          enabledBuiltinToolIds={enabledBuiltinToolIds}
-          error={skillError}
-          onCreate={handleCreateSkill}
-          onUpdate={handleUpdateSkill}
-          onDelete={handleDeleteSkill}
-          onToggleSkillEnabled={handleToggleSkillEnabled}
-          onToggleBuiltinTool={(toolId) =>
-            setEnabledBuiltinToolIds((prev) =>
-              prev.includes(toolId)
-                ? prev.filter((id) => id !== toolId)
-                : [...prev, toolId],
-            )
-          }
-          onCreateCustomTool={handleCreateCustomTool}
-          onToggleCustomTool={handleToggleCustomTool}
-          onDeleteCustomTool={handleDeleteCustomTool}
-        />
-      )}
+        {activeTab === "chat" && setupDone && (
+          <ChatWorkspace
+            sessions={sessions}
+            activeSessionId={activeSessionId}
+            messages={messages}
+            toolCards={toolCards}
+            streamingText={streamSessionId === activeSessionId ? streamingText : null}
+            thinkingText={thinkingText}
+            isStreaming={isStreaming}
+            draft={chatDraft}
+            onDraftChange={setChatDraft}
+            chatError={chatError}
+            personas={personas}
+            activePersonaId={activePersonaId}
+            systemPrompt={activePersona?.system_prompt ?? systemPrompt}
+            ctxSize={Number(serverFlags.ctx_size ?? 4096)}
+            models={models}
+            activeModelId={activeModelId}
+            reasoningBudget={reasoningBudget}
+            enabledBuiltinToolIds={enabledBuiltinToolIds}
+            customTools={customTools}
+            mcpTools={availableMcpTools}
+            disabledMcpToolNames={disabledMcpToolNames}
+            agentModeEnabled={agentModeEnabled}
+            agentRootPath={agentRootPath}
+            agentChanges={agentChanges}
+            onUndoChange={handleUndoChange}
+            onClearChanges={() => void handleClearChanges()}
+            skills={skills}
+            attachedSkillIds={attachedSkillIds}
+            serverStatus={server.status}
+            serverBusy={locked}
+            isConfigDirty={isConfigDirty}
+            onSelectSession={openSession}
+            onNewSession={startNewChat}
+            onManageSkills={() => setActiveTab("skills")}
+            onOpenSettings={() => setActiveTab("settings")}
+            onDismissError={() => setChatError(null)}
+            onDeleteSession={(id) => void handleDeleteSession(id)}
+            onSelectPersona={(persona) => void handleActivatePersona(persona)}
+            onSelectModel={selectModel}
+            onRefreshModels={() => void refreshModels()}
+            onLoadModel={handleLoadModel}
+            onUnloadModel={handleUnloadModel}
+            onReasoningBudgetChange={setReasoningBudget}
+            onToggleBuiltinTool={(toolId) =>
+              setEnabledBuiltinToolIds((prev) =>
+                prev.includes(toolId)
+                  ? prev.filter((id) => id !== toolId)
+                  : [...prev, toolId],
+              )
+            }
+            onToggleCustomTool={(tool) => void handleToggleCustomTool(tool)}
+            onToggleMcpTool={(name) =>
+              setDisabledMcpToolNames((prev) =>
+                prev.includes(name)
+                  ? prev.filter((n) => n !== name)
+                  : [...prev, name],
+              )
+            }
+            onToggleAgentMode={() => setAgentModeEnabled((v) => !v)}
+            onSetAgentRootPath={setAgentRootPath}
+            onDisableAllTools={() => {
+              setEnabledBuiltinToolIds([]);
+              setAgentModeEnabled(false);
+              for (const tool of customTools) {
+                if (tool.enabled) void handleToggleCustomTool(tool);
+              }
+              setDisabledMcpToolNames(
+                availableMcpTools.map((t) => t.namespaced_name),
+              );
+            }}
+            onToggleSkill={(skill) => void handleToggleSkillEnabled(skill)}
+            onAttachSkill={(skillId) =>
+              setAttachedSkillIds((prev) =>
+                prev.includes(skillId) ? prev : [...prev, skillId],
+              )
+            }
+            onDetachSkill={(skillId) =>
+              setAttachedSkillIds((prev) => prev.filter((id) => id !== skillId))
+            }
+            onDismissToolCard={(cardId) =>
+              setToolCards((prev) => prev.filter((c) => c.id !== cardId))
+            }
+            onApproveToolCall={(id) => void handleApproveToolCall(id)}
+            onRejectToolCall={(id) => void handleRejectToolCall(id)}
+            onEditMessage={(msg, content) => void handleEditMessage(msg, content)}
+            onStartServer={() => void handleStart()}
+            onSendMessage={(text) => void handleSendMessage(text)}
+            onStopGeneration={handleStopGeneration}
+          />
+        )}
 
-      {activeTab === "mcp" && (
-        <McpManager
-          servers={mcpServers}
-          toolsByServer={mcpToolsByServer}
-          connectedIds={connectedMcpIds}
-          error={mcpError}
-          onCreate={handleCreateMcpServer}
-          onUpdate={handleUpdateMcpServer}
-          onDelete={handleDeleteMcpServer}
-          onConnect={handleConnectMcpServer}
-          onDisconnect={handleDisconnectMcpServer}
-          onToggleAutoApprove={handleToggleToolAutoApprove}
-        />
-      )}
+        {activeTab === "skills" && (
+          <SkillsManager
+            skills={skills}
+            customTools={customTools}
+            enabledBuiltinToolIds={enabledBuiltinToolIds}
+            error={skillError}
+            onCreate={handleCreateSkill}
+            onUpdate={handleUpdateSkill}
+            onDelete={handleDeleteSkill}
+            onToggleSkillEnabled={handleToggleSkillEnabled}
+            onToggleBuiltinTool={(toolId) =>
+              setEnabledBuiltinToolIds((prev) =>
+                prev.includes(toolId)
+                  ? prev.filter((id) => id !== toolId)
+                  : [...prev, toolId],
+              )
+            }
+            onCreateCustomTool={handleCreateCustomTool}
+            onToggleCustomTool={handleToggleCustomTool}
+            onDeleteCustomTool={handleDeleteCustomTool}
+          />
+        )}
 
-      {activeTab === "personas" && (
-        <PersonaManager
-          personas={personas}
-          activePersonaId={activePersonaId}
-          models={models}
-          serverRunning={isServerActive}
-          runningConfigHash={startedConfigHash}
-          runningServerFlags={runningServerFlags}
-          currentModelPath={modelPath}
-          currentSystemPrompt={systemPrompt}
-          currentServerFlags={serverFlags}
-          currentSamplerParams={samplerParams}
-          error={personaError}
-          onActivate={(persona) => void handleActivatePersona(persona)}
-          onCreate={handleCreatePersona}
-          onUpdate={handleUpdatePersona}
-          onDuplicate={handleDuplicatePersona}
-          onDelete={handleDeletePersona}
-          onCloneFromCurrent={handleCloneFromCurrent}
-        />
-      )}
+        {activeTab === "mcp" && (
+          <McpManager
+            servers={mcpServers}
+            toolsByServer={mcpToolsByServer}
+            connectedIds={connectedMcpIds}
+            error={mcpError}
+            onCreate={handleCreateMcpServer}
+            onUpdate={handleUpdateMcpServer}
+            onDelete={handleDeleteMcpServer}
+            onConnect={handleConnectMcpServer}
+            onDisconnect={handleDisconnectMcpServer}
+            onToggleAutoApprove={handleToggleToolAutoApprove}
+          />
+        )}
 
-      {activeTab === "settings" && (
-        <SettingsPanel
-          binaryPath={binaryPath}
-          modelPath={modelPath}
-          serverPort={server.port ?? DEFAULT_PORT}
-          serverStatus={server.status}
-          serverPid={server.pid}
-          serverError={server.last_error}
-          serverBusy={busy}
-          serverFlags={serverFlags}
-          samplerParams={samplerParams}
-          isDirty={isConfigDirty}
-          logs={logs}
-          onBinaryPathChange={setBinaryPath}
-          onModelPathChange={setModelPath}
-          onServerFlagChange={handleServerFlagChange}
-          onSamplerParamChange={handleSamplerParamChange}
-          onStartServer={() => void handleStart()}
-          onStopServer={() => void handleStop()}
-          onRestartServer={() => void handleRestart()}
-          onClearLogs={() => setLogs([])}
-        />
+        {activeTab === "personas" && (
+          <PersonaManager
+            personas={personas}
+            activePersonaId={activePersonaId}
+            models={models}
+            serverRunning={isServerActive}
+            runningConfigHash={startedConfigHash}
+            runningServerFlags={runningServerFlags}
+            currentModelPath={modelPath}
+            currentSystemPrompt={systemPrompt}
+            currentServerFlags={serverFlags}
+            currentSamplerParams={samplerParams}
+            error={personaError}
+            onActivate={(persona) => void handleActivatePersona(persona)}
+            onCreate={handleCreatePersona}
+            onUpdate={handleUpdatePersona}
+            onDuplicate={handleDuplicatePersona}
+            onDelete={handleDeletePersona}
+            onCloneFromCurrent={handleCloneFromCurrent}
+          />
+        )}
+
+        {activeTab === "settings" && (
+          <SettingsPanel
+            binaryPath={binaryPath}
+            modelPath={modelPath}
+            serverPort={server.port ?? DEFAULT_PORT}
+            serverFlags={serverFlags}
+            samplerParams={samplerParams}
+            onBinaryPathChange={setBinaryPath}
+            onModelPathChange={setModelPath}
+            onServerFlagChange={handleServerFlagChange}
+            onSamplerParamChange={handleSamplerParamChange}
+            onReset={handleResetSettings}
+            tuning={{
+              tuner,
+              activeModelId,
+              serverRunning: isServerActive,
+              busy,
+              onStart: (model) => void handleStartTuning(model),
+              onApply: (flags) =>
+                setServerFlags((prev) => ({ ...prev, ...pickTuned(flags) })),
+              onSavePersona: handleSaveTunedPersona,
+            }}
+            onOpenSetup={() => {
+              setSetupDone(false);
+              setActiveTab("chat");
+            }}
+          />
+        )}
+        </main>
+      </div>
+
+      <ServerBar
+        status={server.status}
+        pid={server.pid}
+        port={server.port ?? DEFAULT_PORT}
+        error={server.last_error}
+        busy={locked}
+        isDirty={isConfigDirty}
+        logs={logs}
+        logOpen={logOpen}
+        onToggleLog={() => setLogOpen((open) => !open)}
+        onStart={() => void handleStart()}
+        onStop={() => void handleStop()}
+        onRestart={() => void handleRestart()}
+        onClearLogs={() => setLogs([])}
+      />
+
+      {paletteOpen && (
+        <CommandPalette commands={buildCommands()} onClose={() => setPaletteOpen(false)} />
       )}
     </div>
   );

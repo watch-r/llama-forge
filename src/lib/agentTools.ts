@@ -10,7 +10,7 @@ export type AgentToolDef = ApiToolDef & {
 export const AGENT_TOOLS: AgentToolDef[] = [
   {
     id: "agent__list_dir",
-    label: "List Directory",
+    label: "List folder",
     requiresApproval: false,
     type: "function",
     function: {
@@ -31,7 +31,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   },
   {
     id: "agent__read_file",
-    label: "Read File",
+    label: "Read file",
     requiresApproval: false,
     type: "function",
     function: {
@@ -53,7 +53,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   },
   {
     id: "agent__write_file",
-    label: "Write File",
+    label: "Write file",
     requiresApproval: true,
     type: "function",
     function: {
@@ -79,7 +79,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   },
   {
     id: "agent__move_path",
-    label: "Move / Rename",
+    label: "Move or rename",
     requiresApproval: true,
     type: "function",
     function: {
@@ -105,7 +105,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   },
   {
     id: "agent__delete_file",
-    label: "Delete Path",
+    label: "Delete",
     requiresApproval: true,
     type: "function",
     function: {
@@ -135,48 +135,30 @@ export function agentToolRequiresApproval(name: string): boolean {
   return AGENT_TOOLS.find((t) => t.id === name)?.requiresApproval ?? true;
 }
 
+function parseArgs(json: string): Record<string, unknown> {
+  return json.trim() ? (JSON.parse(json) as Record<string, unknown>) : {};
+}
+
+/** Runs a tool that only reads. Changes go through applyAgentChange. */
 export async function executeAgentTool(
   root: string,
   name: string,
   argumentsJson: string,
 ): Promise<string> {
-  let args: Record<string, unknown> = {};
-  if (argumentsJson.trim()) {
-    args = JSON.parse(argumentsJson) as Record<string, unknown>;
-  }
+  const args = parseArgs(argumentsJson);
 
   switch (name) {
     case "agent__list_dir": {
       const res = await invoke<unknown>("agent_list_dir", {
         root,
-        rel_path: String(args.rel_path ?? "."),
+        relPath: String(args.rel_path ?? "."),
       });
       return JSON.stringify(res, null, 2);
     }
     case "agent__read_file": {
       return await invoke<string>("agent_read_file", {
         root,
-        rel_path: String(args.rel_path ?? ""),
-      });
-    }
-    case "agent__write_file": {
-      return await invoke<string>("agent_write_file", {
-        root,
-        rel_path: String(args.rel_path ?? ""),
-        content: String(args.content ?? ""),
-      });
-    }
-    case "agent__move_path": {
-      return await invoke<string>("agent_move_path", {
-        root,
-        from_path: String(args.from_path ?? ""),
-        to_path: String(args.to_path ?? ""),
-      });
-    }
-    case "agent__delete_file": {
-      return await invoke<string>("agent_delete_file", {
-        root,
-        rel_path: String(args.rel_path ?? ""),
+        relPath: String(args.rel_path ?? ""),
       });
     }
     default:

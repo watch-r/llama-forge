@@ -1,4 +1,5 @@
-import { ChangeEvent, useEffect, useMemo, useState } from "react";
+import { ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
+import { FileUp, Plus } from "lucide-react";
 import { CustomTool, CustomToolInput } from "../db/customTools";
 import {
   parseSkillMarkdown,
@@ -8,6 +9,19 @@ import {
 } from "../db/skills";
 import { BUILTIN_TOOLS } from "../lib/builtinTools";
 import { SelectMenu } from "./SelectMenu";
+import {
+  Button,
+  DeleteButton,
+  EmptyState,
+  Field,
+  inputClass,
+  ListItem,
+  Notice,
+  RowActions,
+  Section,
+  Split,
+  Switch,
+} from "./ui";
 
 type SkillsManagerProps = {
   skills: Skill[];
@@ -35,8 +49,8 @@ type DraftState = {
 };
 
 const TRIGGER_OPTIONS = [
-  { label: "Slash command only (/skill)", value: "manual" },
-  { label: "Always include when enabled", value: "always" },
+  { label: "Only when I pick it with /", value: "manual" },
+  { label: "In every message", value: "always" },
 ];
 
 const METHOD_OPTIONS = [
@@ -90,33 +104,30 @@ export function SkillsManager({
   const [toolError, setToolError] = useState<string | null>(null);
   const [addingTool, setAddingTool] = useState(false);
 
+  const importRef = useRef<HTMLInputElement | null>(null);
+
+  const openSkill = (skill: Skill) => {
+    setLocalError(null);
+    setSelectedId(skill.id);
+    setDraft({
+      mode: "edit",
+      id: skill.id,
+      name: skill.name,
+      description: skill.description,
+      instructions: skill.instructions,
+      trigger_mode: skill.trigger_mode,
+      enabled: skill.enabled,
+    });
+  };
+
+  // Keep the draft in step with saved skills, but never replace a new one being written
   useEffect(() => {
     if (draft?.mode === "create") return;
-    const targetId = selectedId ?? skills[0]?.id ?? null;
-    if (!targetId) {
-      setDraft(null);
-      return;
-    }
-    const found = skills.find((s) => s.id === targetId);
-    if (found) {
-      setSelectedId(found.id);
-      setDraft({
-        mode: "edit",
-        id: found.id,
-        name: found.name,
-        description: found.description,
-        instructions: found.instructions,
-        trigger_mode: found.trigger_mode,
-        enabled: found.enabled,
-      });
-    } else if (skills.length > 0) {
-      setSelectedId(skills[0].id);
-    } else {
-      setSelectedId(null);
-      setDraft(null);
-    }
+    const target = skills.find((s) => s.id === selectedId) ?? skills[0];
+    if (target) openSkill(target);
+    else setDraft(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedId, skills]);
+  }, [skills]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -131,7 +142,6 @@ export function SkillsManager({
   const openNew = () => {
     setLocalError(null);
     setSavedMessage(null);
-    setSelectedId(null);
     setDraft({ ...EMPTY_DRAFT });
   };
 
@@ -142,8 +152,8 @@ export function SkillsManager({
     const text = await file.text();
     const parsed = parseSkillMarkdown(text);
     const created = await onCreate({ ...parsed, trigger_mode: "manual" });
-    setSelectedId(created.id);
-    setSavedMessage(`Imported "${created.name}" ✓`);
+    openSkill(created);
+    setSavedMessage(`Imported "${created.name}".`);
     window.setTimeout(() => setSavedMessage(null), 2200);
   };
 
@@ -178,13 +188,11 @@ export function SkillsManager({
         enabled: draft.enabled,
       };
       if (draft.mode === "create") {
-        await onCreate(input);
-        // Clear the form completely after creating a new skill!
-        setDraft({ ...EMPTY_DRAFT });
-        setSavedMessage(`Created "${trimmedName}" — form cleared ✓`);
+        openSkill(await onCreate(input));
+        setSavedMessage(`Created "${trimmedName}".`);
       } else if (draft.id) {
         await onUpdate(draft.id, input);
-        setSavedMessage(`Updated "${trimmedName}" ✓`);
+        setSavedMessage(`Saved "${trimmedName}".`);
       }
       window.setTimeout(() => setSavedMessage(null), 2400);
     } finally {
@@ -194,7 +202,7 @@ export function SkillsManager({
 
   const handleAddCustomTool = async () => {
     if (!toolName.trim() || !toolUrl.trim()) {
-      setToolError("Tool name and URL template are required.");
+      setToolError("Enter a name and a URL.");
       return;
     }
     let parameters: Record<string, unknown> = { type: "object", properties: {} };
@@ -202,12 +210,12 @@ export function SkillsManager({
       try {
         const parsed = JSON.parse(toolParamsText) as unknown;
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          setToolError("Parameters schema must be a JSON object.");
+          setToolError("Inputs must be a JSON object, like {\"type\": \"object\"}.");
           return;
         }
         parameters = parsed as Record<string, unknown>;
       } catch {
-        setToolError("Invalid JSON in Parameters Schema.");
+        setToolError("Inputs is not valid JSON. Check for missing quotes or commas.");
         return;
       }
     }
@@ -244,418 +252,301 @@ export function SkillsManager({
     ? Math.ceil(draft.instructions.length / 4)
     : 0;
 
+  const cancelNew = () => {
+    const back = skills.find((s) => s.id === selectedId) ?? skills[0];
+    if (back) openSkill(back);
+    else setDraft(null);
+  };
+
   return (
-    <div className="flex-1 min-h-0 flex overflow-hidden">
-      {/* Left Rail */}
-      <aside className="w-80 shrink-0 h-full border-r border-white/10 bg-[#0c0e12] flex flex-col overflow-hidden">
-        <div className="shrink-0 p-3.5 border-b border-white/10 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-              Skills & Tools ({skills.length})
-            </span>
-          </div>
-
+    <Split
+      title="Skills and tools"
+      search={search}
+      onSearch={setSearch}
+      actions={
+        <>
+          <Button icon={Plus} className="flex-1" onClick={openNew}>
+            New skill
+          </Button>
+          <Button icon={FileUp} className="flex-1" onClick={() => importRef.current?.click()}>
+            Import
+          </Button>
           <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search skills..."
-            className="w-full rounded-full border border-white/10 bg-[#101318] px-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-[#7fdcb4] focus:outline-none"
+            ref={importRef}
+            type="file"
+            accept=".md,.markdown,.txt"
+            aria-label="Import a SKILL.md file"
+            onChange={(e) => void handleImportFile(e)}
+            className="hidden"
           />
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={openNew}
-              className="flex-1 rounded-full bg-[#7fdcb4] px-3 py-1.5 text-xs font-semibold text-[#003828] hover:bg-[#9bf8cf] cursor-pointer transition-all active:scale-[0.97]"
-            >
-              + New Skill
-            </button>
-            <label className="rounded-full border border-[#3b4250] bg-[#242a36] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-[#2d3442] cursor-pointer transition-all shrink-0">
-              Import .md
-              <input
-                type="file"
-                accept=".md,.markdown,.txt"
-                onChange={(e) => void handleImportFile(e)}
-                className="sr-only"
-              />
-            </label>
-          </div>
-        </div>
-
-        <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-1.5">
-          {filtered.length === 0 ? (
-            <p className="text-xs text-zinc-500 px-2 py-4 text-center">
-              {skills.length === 0
-                ? "No skills yet. Create one or import a SKILL.md file."
-                : "No matching skills."}
-            </p>
-          ) : (
-            filtered.map((skill) => {
-              const isSelected = draft?.mode === "edit" && draft.id === skill.id;
-              return (
-                <div
-                  key={skill.id}
-                  onClick={() => {
-                    setLocalError(null);
-                    setSelectedId(skill.id);
-                  }}
-                  className={`group rounded-xl p-3 border cursor-pointer transition-all ${
-                    isSelected
-                      ? "bg-[#263442]/80 border-[#7fdcb4]/30 shadow-sm"
-                      : "bg-white/[0.02] border-transparent hover:bg-[#1c212b]"
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                            skill.enabled ? "bg-[#7fdcb4]" : "bg-zinc-600"
-                          }`}
-                        />
-                        <span className="text-xs font-semibold text-zinc-100 truncate">
-                          {skill.name}
-                        </span>
-                      </div>
-                      {skill.description && (
-                        <p className="text-[11px] text-zinc-400 truncate mt-0.5 pl-3.5">
-                          {skill.description}
-                        </p>
-                      )}
-                    </div>
-
-                    <div
-                      className="flex items-center gap-1 shrink-0"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => void onToggleSkillEnabled(skill)}
-                        className={`rounded-full border px-2 py-0.5 text-[10px] font-medium cursor-pointer transition-colors ${
-                          skill.enabled
-                            ? "border-[#7fdcb4]/35 bg-[#00513b] text-[#9bf8cf]"
-                            : "border-white/10 bg-white/[0.04] text-zinc-500 hover:text-zinc-200"
-                        }`}
-                      >
-                        {skill.enabled ? "On" : "Off"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void onDelete(skill.id)}
-                        className="opacity-0 group-hover:opacity-100 rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[10px] text-rose-300 hover:bg-rose-500/20 cursor-pointer transition-opacity"
-                      >
-                        Del
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
-      </aside>
-
-      {/* Right Editor Pane */}
-      <section className="flex-1 min-w-0 min-h-0 overflow-y-auto p-6 bg-[#101318]">
-        <div className="max-w-4xl mx-auto space-y-5">
-          {(localError || error) && (
-            <p className="rounded-xl border border-rose-400/25 bg-rose-500/10 px-4 py-2.5 text-xs font-mono text-rose-200 break-words">
-              {localError || error}
-            </p>
-          )}
-          {savedMessage && (
-            <p className="rounded-xl border border-[#7fdcb4]/30 bg-[#00513b]/50 px-4 py-2 text-xs font-medium text-[#9bf8cf]">
-              {savedMessage}
-            </p>
-          )}
-
-          {/* Skill Editor */}
-          {!draft ? (
-            <div className="rounded-3xl border border-white/[0.07] bg-[#1c212b] p-6 text-center space-y-2">
-              <p className="text-sm font-medium text-zinc-200">
-                Reusable Prompt Skills
-              </p>
-              <p className="text-xs text-zinc-400">
-                Click <span className="text-[#7fdcb4]">+ New Skill</span> or
-                import a <code className="font-mono text-zinc-200">SKILL.md</code>{" "}
-                file, then invoke it in chat with <code className="font-mono text-[#9bf8cf]">/</code>.
-              </p>
-            </div>
-          ) : (
-            <section className="rounded-3xl border border-white/[0.07] bg-[#1c212b] p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-3">
-                <input
-                  type="text"
-                  value={draft.name}
-                  onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                  placeholder="Skill name (e.g. rust-reviewer)..."
-                  className="flex-1 min-w-[200px] bg-transparent text-lg font-semibold text-zinc-50 placeholder:text-zinc-600 focus:outline-none border-b border-transparent focus:border-[#7fdcb4] pb-0.5"
-                />
-                <div className="flex items-center gap-2 shrink-0">
-                  <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer mr-1">
-                    <input
-                      type="checkbox"
-                      checked={draft.enabled}
-                      onChange={(e) =>
-                        setDraft({ ...draft, enabled: e.target.checked })
-                      }
-                      className="h-4 w-4 rounded border-[#3b4250] bg-[#101318] accent-[#7fdcb4]"
+        </>
+      }
+      list={
+        filtered.length === 0 ? (
+          <p className="px-2 text-sm text-dim">
+            {skills.length === 0
+              ? "Your skills will be listed here."
+              : "No skill matches your search."}
+          </p>
+        ) : (
+          filtered.map((s) => (
+            <ListItem
+              key={s.id}
+              title={s.name}
+              subtitle={
+                !s.enabled ? "Off" : s.trigger_mode === "always" ? "In every message" : `/${s.name}`
+              }
+              selected={draft?.mode === "edit" && draft.id === s.id}
+              onSelect={() => openSkill(s)}
+              trailing={
+                <>
+                  <RowActions>
+                    <DeleteButton
+                      label={`Delete ${s.name}`}
+                      onDelete={() => void onDelete(s.id)}
                     />
-                    <span>Active</span>
-                  </label>
-                  <button
-                    type="button"
-                    disabled={saving || !draft.name.trim()}
-                    onClick={() => void handleSave()}
-                    className="rounded-full bg-[#7fdcb4] px-4 py-1.5 text-xs font-semibold text-[#003828] hover:bg-[#9bf8cf] disabled:opacity-40 cursor-pointer transition-all active:scale-[0.97]"
-                  >
-                    {saving
-                      ? "Saving..."
-                      : draft.mode === "create"
-                        ? "Create Skill"
-                        : "Save Changes"}
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                <label className="block space-y-1.5">
-                  <span className="text-xs font-medium text-zinc-300">
-                    Short Description
-                  </span>
-                  <input
-                    type="text"
-                    value={draft.description}
-                    onChange={(e) =>
-                      setDraft({ ...draft, description: e.target.value })
-                    }
-                    placeholder="When this skill should be used..."
-                    className="w-full h-9 rounded-xl border border-[#3b4250] bg-[#101318] px-3 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-[#7fdcb4] focus:outline-none"
+                  </RowActions>
+                  <Switch
+                    checked={s.enabled}
+                    onChange={() => void onToggleSkillEnabled(s)}
+                    label={`Turn on ${s.name}`}
                   />
-                </label>
+                </>
+              }
+            />
+          ))
+        )
+      }
+    >
+      {(localError || error) && <Notice tone="bad">{localError || error}</Notice>}
 
-                <div className="space-y-1.5">
-                  <span className="text-xs font-medium text-zinc-300 block">
-                    Trigger Mode (invoke with / in chat)
-                  </span>
-                  <SelectMenu
-                    value={draft.trigger_mode}
-                    options={TRIGGER_OPTIONS}
-                    onChange={(val) =>
-                      setDraft({
-                        ...draft,
-                        trigger_mode: val === "always" ? "always" : "manual",
-                      })
-                    }
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label
-                    htmlFor="skill-instructions"
-                    className="text-xs font-medium text-zinc-300"
-                  >
-                    Instructions (Markdown)
-                  </label>
-                  <span className="text-[11px] font-mono text-zinc-500">
-                    ~{estTokens.toLocaleString()} tok
-                  </span>
-                </div>
-                <textarea
-                  id="skill-instructions"
-                  rows={8}
-                  value={draft.instructions}
-                  onChange={(e) =>
-                    setDraft({ ...draft, instructions: e.target.value })
-                  }
-                  placeholder="Write reusable guidelines, checklists, or formatting rules..."
-                  className="w-full rounded-xl border border-[#3b4250] bg-[#101318] px-3.5 py-2.5 text-xs font-mono leading-relaxed text-zinc-100 placeholder:text-zinc-600 focus:border-[#7fdcb4] focus:outline-none"
-                />
-              </div>
-            </section>
-          )}
-
-          {/* Direct Custom HTTP Tools */}
-          <section className="rounded-3xl border border-white/[0.07] bg-[#1c212b] p-5 space-y-4">
-            <div className="border-b border-white/[0.08] pb-2.5">
-              <h2 className="text-sm font-semibold text-zinc-100">
-                Direct Custom Tools (HTTP / API)
-              </h2>
-              <p className="text-xs text-zinc-400">
-                Add your own tools directly without running an MCP server. Uses{" "}
-                <code className="font-mono text-[#9bf8cf]">{"{{param}}"}</code>{" "}
-                placeholders in the URL for GET requests. All calls require
-                inline approval.
-              </p>
-            </div>
-
-            {toolError && (
-              <p className="rounded-xl border border-rose-400/25 bg-rose-500/10 px-3 py-2 text-xs font-mono text-rose-200">
-                {toolError}
-              </p>
+      {!draft ? (
+        <div className="pb-8">
+          <EmptyState
+            title="Reuse instructions in any chat"
+            action={
+              <>
+                <Button variant="primary" onClick={openNew}>
+                  New skill
+                </Button>
+                <Button onClick={() => importRef.current?.click()}>Import SKILL.md</Button>
+              </>
+            }
+          >
+            Write a checklist or style guide once, then add it to a message by typing /.
+          </EmptyState>
+        </div>
+      ) : (
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              aria-label="Skill name"
+              value={draft.name}
+              autoFocus={draft.mode === "create"}
+              onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+              placeholder="Name this skill"
+              className="-ml-2 min-w-0 flex-1 basis-56 rounded-md border border-transparent bg-transparent px-2 py-1 text-xl font-semibold hover:border-line focus:border-straw-ink focus:outline-none"
+            />
+            {savedMessage && (
+              <span role="status" className="text-sm text-dim">
+                {savedMessage}
+              </span>
             )}
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {draft.mode === "create" && (
+              <Button variant="ghost" onClick={cancelNew}>
+                Cancel
+              </Button>
+            )}
+            <Button
+              variant="primary"
+              disabled={saving || !draft.name.trim()}
+              onClick={() => void handleSave()}
+            >
+              {saving ? "Saving" : draft.mode === "create" ? "Create skill" : "Save"}
+            </Button>
+          </div>
+          <div className="grid gap-5 @xl:grid-cols-2">
+            <Field label="Description" htmlFor="skill-description">
               <input
+                id="skill-description"
                 type="text"
-                value={toolName}
-                onChange={(e) => setToolName(e.target.value)}
-                placeholder="Tool name (e.g. search_docs)"
-                className="h-9 rounded-xl border border-[#3b4250] bg-[#101318] px-3 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:border-[#7fdcb4] focus:outline-none"
+                value={draft.description}
+                onChange={(e) => setDraft({ ...draft, description: e.target.value })}
+                placeholder="When to use it"
+                className={`${inputClass} h-9`}
               />
+            </Field>
+            <Field label="Use this skill" htmlFor="skill-trigger">
               <SelectMenu
-                value={toolMethod}
-                options={METHOD_OPTIONS}
-                onChange={(val) =>
-                  setToolMethod(val as "GET" | "POST" | "PUT" | "DELETE")
+                id="skill-trigger"
+                value={draft.trigger_mode}
+                options={TRIGGER_OPTIONS}
+                onChange={(v) =>
+                  setDraft({ ...draft, trigger_mode: v === "always" ? "always" : "manual" })
                 }
               />
+            </Field>
+          </div>
+          <Field
+            label="Instructions"
+            htmlFor="skill-instructions"
+            aside={
+              <span className="text-xs text-dim">
+                about {estTokens.toLocaleString()} tokens
+              </span>
+            }
+          >
+            <textarea
+              id="skill-instructions"
+              rows={9}
+              value={draft.instructions}
+              onChange={(e) => setDraft({ ...draft, instructions: e.target.value })}
+              placeholder="Guidelines, checklists or formatting rules. Markdown works."
+              className={`${inputClass} py-2 leading-relaxed`}
+            />
+          </Field>
+        </div>
+      )}
+
+      <Section
+        title="Built-in tools"
+        description="Off by default, because small models tend to call tools they don't need."
+      >
+        <div className="divide-y divide-line/60">
+          {BUILTIN_TOOLS.map((t) => (
+            <div key={t.id} className="flex items-center gap-4 py-3">
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-semibold">{t.label}</div>
+                <p className="text-xs text-dim">{t.summary}</p>
+              </div>
+              <Switch
+                checked={enabledBuiltinToolIds.includes(t.id)}
+                onChange={() => onToggleBuiltinTool(t.id)}
+                label={t.label}
+              />
+            </div>
+          ))}
+        </div>
+      </Section>
+
+      <Section
+        title="Your HTTP tools"
+        description="Let the model call a web API. You approve every call before it runs."
+      >
+        {customTools.length > 0 && (
+          <div className="mb-5 divide-y divide-line/60">
+            {customTools.map((t) => (
+              <div key={t.id} className="flex items-center gap-3 py-3">
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-semibold">{t.name}</div>
+                  <p className="truncate font-mono text-xs text-dim" title={t.url_template}>
+                    {t.http_method} {t.url_template}
+                  </p>
+                </div>
+                <DeleteButton
+                  label={`Delete ${t.name}`}
+                  onDelete={() => void onDeleteCustomTool(t.id)}
+                />
+                <Switch
+                  checked={t.enabled}
+                  onChange={() => void onToggleCustomTool(t)}
+                  label={t.name}
+                />
+              </div>
+            ))}
+          </div>
+        )}
+
+        <details open={customTools.length === 0} className="rounded-lg border border-line">
+          <summary className="rounded-lg px-4 py-2.5 text-sm font-semibold">Add a tool</summary>
+          <div className="space-y-5 px-4 pt-1 pb-4">
+            {toolError && <Notice tone="bad">{toolError}</Notice>}
+            <div className="grid gap-5 @xl:grid-cols-2">
+              <Field label="Name" htmlFor="tool-name">
+                <input
+                  id="tool-name"
+                  type="text"
+                  value={toolName}
+                  onChange={(e) => setToolName(e.target.value)}
+                  placeholder="search_docs"
+                  className={`${inputClass} h-9`}
+                />
+              </Field>
+              <Field label="Description" htmlFor="tool-desc">
+                <input
+                  id="tool-desc"
+                  type="text"
+                  value={toolDesc}
+                  onChange={(e) => setToolDesc(e.target.value)}
+                  placeholder="Tells the model when to use it"
+                  className={`${inputClass} h-9`}
+                />
+              </Field>
+            </div>
+            <div className="grid gap-5 @xl:grid-cols-[8rem_1fr]">
+              <Field label="Method" htmlFor="tool-method">
+                <SelectMenu
+                  id="tool-method"
+                  value={toolMethod}
+                  options={METHOD_OPTIONS}
+                  onChange={(v) => setToolMethod(v as "GET" | "POST" | "PUT" | "DELETE")}
+                />
+              </Field>
+              <Field
+                label="URL"
+                htmlFor="tool-url"
+                hint={
+                  <>
+                    Put inputs in double braces, like <code>{"{{query}}"}</code>.
+                  </>
+                }
+              >
+                <input
+                  id="tool-url"
+                  type="text"
+                  spellCheck={false}
+                  value={toolUrl}
+                  onChange={(e) => setToolUrl(e.target.value)}
+                  placeholder="https://api.example.com/search?q={{query}}"
+                  className={`${inputClass} h-9 font-mono`}
+                />
+              </Field>
+            </div>
+            <Field label="Inputs (JSON schema)" htmlFor="tool-params">
+              <textarea
+                id="tool-params"
+                rows={3}
+                spellCheck={false}
+                value={toolParamsText}
+                onChange={(e) => setToolParamsText(e.target.value)}
+                className={`${inputClass} py-2 font-mono text-xs`}
+              />
+            </Field>
+            <Field
+              label="Access token"
+              htmlFor="tool-token"
+              hint="Optional. Sent as a Bearer token and stored unencrypted on this computer."
+            >
               <input
+                id="tool-token"
                 type="password"
+                autoComplete="off"
                 value={toolToken}
                 onChange={(e) => setToolToken(e.target.value)}
-                placeholder="Bearer token (optional)"
-                className="h-9 rounded-xl border border-[#3b4250] bg-[#101318] px-3 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:border-[#7fdcb4] focus:outline-none"
+                className={`${inputClass} h-9 font-mono`}
               />
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <input
-                type="text"
-                value={toolDesc}
-                onChange={(e) => setToolDesc(e.target.value)}
-                placeholder="Short description for the model..."
-                className="h-9 rounded-xl border border-[#3b4250] bg-[#101318] px-3 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-[#7fdcb4] focus:outline-none"
-              />
-              <input
-                type="text"
-                value={toolUrl}
-                onChange={(e) => setToolUrl(e.target.value)}
-                placeholder="https://api.example.com/search?q={{query}}"
-                className="h-9 rounded-xl border border-[#3b4250] bg-[#101318] px-3 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:border-[#7fdcb4] focus:outline-none"
-              />
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end">
-              <label className="flex-1 space-y-1">
-                <span className="text-[11px] text-zinc-400">
-                  Parameters Schema (JSON)
-                </span>
-                <textarea
-                  rows={2}
-                  value={toolParamsText}
-                  onChange={(e) => setToolParamsText(e.target.value)}
-                  className="w-full rounded-xl border border-[#3b4250] bg-[#101318] p-2 text-[11px] font-mono text-zinc-100 focus:border-[#7fdcb4] focus:outline-none"
-                />
-              </label>
-              <button
-                type="button"
-                disabled={addingTool || !toolName.trim() || !toolUrl.trim()}
-                onClick={() => void handleAddCustomTool()}
-                className="h-9 shrink-0 rounded-full bg-[#7fdcb4] px-4 text-xs font-semibold text-[#003828] hover:bg-[#9bf8cf] disabled:opacity-40 cursor-pointer"
-              >
-                {addingTool ? "Adding..." : "+ Add Tool"}
-              </button>
-            </div>
-
-            {customTools.length > 0 && (
-              <div className="space-y-2 pt-2 border-t border-white/[0.06]">
-                {customTools.map((tool) => (
-                  <div
-                    key={tool.id}
-                    className="rounded-xl border border-white/[0.07] bg-[#161a22] p-3 flex flex-wrap items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <code className="text-xs font-mono text-[#9bf8cf]">
-                          {tool.namespaced_name}
-                        </code>
-                        <span className="rounded-full bg-[#242a36] px-2 py-0.5 text-[10px] font-mono text-sky-300">
-                          {tool.http_method}
-                        </span>
-                      </div>
-                      <p className="text-[11px] font-mono text-zinc-500 truncate mt-0.5">
-                        {tool.url_template}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => void onToggleCustomTool(tool)}
-                        className={`rounded-full border px-2.5 py-0.5 text-[10px] font-medium cursor-pointer ${
-                          tool.enabled
-                            ? "border-[#7fdcb4]/35 bg-[#00513b] text-[#9bf8cf]"
-                            : "border-white/10 bg-white/[0.04] text-zinc-400"
-                        }`}
-                      >
-                        {tool.enabled ? "On" : "Off"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void onDeleteCustomTool(tool.id)}
-                        className="rounded-full border border-rose-500/30 bg-rose-500/10 px-2.5 py-0.5 text-[10px] text-rose-300 hover:bg-rose-500/20 cursor-pointer"
-                      >
-                        Del
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-
-          {/* Built-in Cross-Platform Tools */}
-          <section className="rounded-3xl border border-white/[0.07] bg-[#1c212b] p-5 space-y-3">
-            <div className="border-b border-white/[0.08] pb-2.5">
-              <h2 className="text-sm font-semibold text-zinc-100">
-                Built-in Local Tools
-              </h2>
-              <p className="text-xs text-zinc-400">
-                Default to Off so small models don't call them unexpectedly —
-                enable only what you need.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-              {BUILTIN_TOOLS.map((tool) => {
-                const isOn = enabledBuiltinToolIds.includes(tool.id);
-                return (
-                  <div
-                    key={tool.id}
-                    className="rounded-xl border border-white/[0.08] bg-[#161a22] p-3 flex items-start justify-between gap-3"
-                  >
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-xs font-semibold text-zinc-100">
-                          {tool.label}
-                        </span>
-                        <code className="text-[10px] font-mono text-[#7fdcb4]">
-                          {tool.id}
-                        </code>
-                      </div>
-                      <p className="text-[11px] text-zinc-400">{tool.summary}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onToggleBuiltinTool(tool.id)}
-                      className={`shrink-0 rounded-full border px-3 py-1 text-[11px] font-medium cursor-pointer transition-all ${
-                        isOn
-                          ? "border-[#7fdcb4]/40 bg-[#00513b] text-[#9bf8cf]"
-                          : "border-white/10 bg-white/[0.04] text-zinc-400 hover:text-zinc-100"
-                      }`}
-                    >
-                      {isOn ? "On" : "Off"}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        </div>
-      </section>
-    </div>
+            </Field>
+            <Button
+              variant="primary"
+              disabled={addingTool || !toolName.trim() || !toolUrl.trim()}
+              onClick={() => void handleAddCustomTool()}
+            >
+              {addingTool ? "Adding" : "Add tool"}
+            </Button>
+          </div>
+        </details>
+      </Section>
+    </Split>
   );
 }

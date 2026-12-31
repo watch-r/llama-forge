@@ -72,6 +72,23 @@ impl LlamaState {
     }
 }
 
+/// Marks a running server as failed if its process has exited on its own, returning
+/// the error message the first time this is noticed. Startup exits are handled by
+/// `start_llama_server`, and a deliberate stop removes the child beforehand.
+fn detect_server_exit(state: &mut LlamaState) -> Option<String> {
+    if state.status != LlamaStatus::Running {
+        return None;
+    }
+    let exit_status = state.child.as_mut()?.try_wait().ok()??;
+    let msg = format!("llama-server stopped unexpectedly ({exit_status})");
+    state.child = None;
+    state.status = LlamaStatus::Error;
+    state.pid = None;
+    state.active_config_hash = None;
+    state.last_error = Some(msg.clone());
+    Some(msg)
+}
+
 fn normalize_args_and_detect_router(args: &[String]) -> (Vec<String>, bool) {
     let mut normalized = Vec::with_capacity(args.len());
     let mut router_mode = false;
@@ -159,7 +176,7 @@ fn spawn_log_reader<R: Read + Send + 'static>(app: AppHandle, stream: &'static s
     });
 }
 
-fn check_health(port: u16) -> bool {
+pub(crate) fn check_health(port: u16) -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let timeout = Duration::from_millis(800);
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, timeout) else {
@@ -183,7 +200,7 @@ fn check_health(port: u16) -> bool {
     header.starts_with("HTTP/1.1 200") || header.starts_with("HTTP/1.0 200")
 }
 
-fn terminate_child(mut child: Child) {
+pub(crate) fn terminate_child(mut child: Child) {
     let pid = child.id();
 
     #[cfg(unix)]
@@ -435,9 +452,18 @@ pub async fn stop_llama_server(
 }
 
 #[tauri::command]
-pub fn get_llama_status(state: State<'_, Arc<Mutex<LlamaState>>>) -> LlamaStatusResponse {
-    let guard = state.lock().unwrap_or_else(|e| e.into_inner());
-    guard.snapshot()
+pub fn get_llama_status(
+    app: AppHandle,
+    state: State<'_, Arc<Mutex<LlamaState>>>,
+) -> LlamaStatusResponse {
+    let (exit_msg, snapshot) = {
+        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        (detect_server_exit(&mut guard), guard.snapshot())
+    };
+    if let Some(msg) = exit_msg {
+        emit_log(&app, "system", msg);
+    }
+    snapshot
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -456,7 +482,7 @@ pub fn get_runtime_defaults() -> RuntimeDefaults {
             os: "windows",
             binary_path: "llama-server.exe".to_string(),
             models_dir: "~\\models".to_string(),
-            device: "Vulkan0".to_string(),
+            device: String::new(),
         };
     }
     #[cfg(target_os = "macos")]
@@ -465,7 +491,7 @@ pub fn get_runtime_defaults() -> RuntimeDefaults {
             os: "macos",
             binary_path: "llama-server".to_string(),
             models_dir: "~/models".to_string(),
-            device: "MTL0".to_string(),
+            device: String::new(),
         };
     }
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -473,8 +499,8 @@ pub fn get_runtime_defaults() -> RuntimeDefaults {
         RuntimeDefaults {
             os: "linux",
             binary_path: "~/llama.cpp/build/bin/llama-server".to_string(),
-            models_dir: "~/Projects/python_projects/models".to_string(),
-            device: "Vulkan0".to_string(),
+            models_dir: "~/models".to_string(),
+            device: String::new(),
         }
     }
 }
@@ -497,5 +523,50 @@ mod tests {
         let h3 = compute_config_hash("llama-server", "model-a.gguf", 9931, &[], false);
         let h4 = compute_config_hash("llama-server", "model-b.gguf", 9931, &[], false);
         assert_ne!(h3, h4);
+    }
+
+    #[cfg(unix)]
+    fn running_state(program: &str, args: &[&str]) -> LlamaState {
+        let child = Command::new(program).args(args).spawn().unwrap();
+        LlamaState {
+            status: LlamaStatus::Running,
+            pid: Some(child.id()),
+            active_config_hash: Some("hash".into()),
+            port: Some(9931),
+            last_error: None,
+            child: Some(child),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reports_error_when_running_server_exits() {
+        let mut state = running_state("sh", &["-c", "exit 3"]);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut message = None;
+        while message.is_none() && Instant::now() < deadline {
+            message = detect_server_exit(&mut state);
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        assert!(message.expect("exit was not detected").contains("exit status: 3"));
+        assert_eq!(state.status, LlamaStatus::Error);
+        assert_eq!(state.pid, None);
+        assert_eq!(state.active_config_hash, None);
+        assert!(state.last_error.is_some());
+        assert_eq!(detect_server_exit(&mut state), None, "exit is reported once");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeps_running_status_while_server_is_alive() {
+        let mut state = running_state("sleep", &["30"]);
+
+        assert_eq!(detect_server_exit(&mut state), None);
+        assert_eq!(state.status, LlamaStatus::Running);
+
+        let mut child = state.child.take().unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 }

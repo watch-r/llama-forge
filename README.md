@@ -1,6 +1,6 @@
 # llama-forge
 
-> **Transparency note:** `llama-forge` is a **vibe-coded desktop app** built by **watch-r** in collaboration with AI — designed, debugged, and refined interactively using **Gemini (agy)**. Every feature exists because it solved a real daily pain point when running local GGUF models with `llama.cpp`, and the entire codebase is open, local-first, zero-telemetry, and MIT-licensed so you can inspect, trust, and edit every single line.
+> **Transparency note:** `llama-forge` is a **vibe-coded desktop app** built by **watch-r** in collaboration with AI — designed, debugged, and refined interactively using **Gemini (agy)** and **Claude (Claude Code)**. Every feature exists because it solved a real daily pain point when running local GGUF models with `llama.cpp`, and the entire codebase is open, local-first, zero-telemetry, and MIT-licensed so you can inspect, trust, and edit every single line.
 
 ---
 
@@ -8,7 +8,7 @@
 
 Running local LLMs with `llama.cpp` gives you full privacy and control, but the day-to-day workflow is rough:
 - **Orphan GPU processes:** Closing a terminal or UI often leaves `llama-server` chewing up VRAM. `llama-forge` owns the child process and always terminates it cleanly on exit (`SIGTERM` → `SIGKILL` on Unix, `taskkill /T /F` on Windows).
-- **Silent flag drift:** Changing `--ctx-size`, `--gpu-layers`, or KV cache quantization while the server is running does nothing unless you restart. `llama-forge` hashes your active Group A config and shows an explicit dirty-config warning banner whenever a restart is required.
+- **Silent flag drift:** Changing `--ctx-size`, `--gpu-layers`, or KV cache quantization while the server is running does nothing unless you restart. `llama-forge` compares your startup settings with the running server and tells you in the server bar when a restart is needed.
 - **No model personas:** Re-typing system prompts and sampling sliders every time you switch tasks gets old fast. **Personas** act like OpenWebUI custom models inside a single lightweight desktop app.
 - **Small-model tool spam:** Giving a 1B–4B model unnecessary tools causes hallucinated calls. Every built-in, custom HTTP, MCP, and Agent tool can be toggled individually right from the chat composer.
 - **Jinja template 400 errors:** Strict chat templates reject consecutive `user` turns or leading `assistant` replies. `llama-forge` normalizes every outgoing conversation automatically.
@@ -23,20 +23,28 @@ Running local LLMs with `llama.cpp` gives you full privacy and control, but the 
   - Gracefully handles `"model is already running"` / `"not running"` responses and tilde expansion (`~/` and `~\`).
   - Uses 2026-compliant `llama.cpp` flags (`--load-mode`, `--fit`, `--flash-attn`, `--cache-type-k/v` defaulting to `q8_0`, `--device`, `--reasoning`).
 
-- **Dark Material 3 Chat Workspace**
-  - Scroll-isolated desktop layout (`h-screen overflow-hidden`) with smart auto-scroll (scrolling up during generation stays put + **Jump to bottom** pill).
+- **First-run setup**
+  - Finds `llama-server` and your models folder when it can, explains what is missing when it cannot, and starts the server in one click. Reopen it any time from Settings.
+
+- **Auto-tune**
+  - Measures a model on each graphics device, shared with the processor when it does not fit, and on the processor alone. Then finds the largest context that keeps the speed. Use the result for all models or save it as a persona for one.
+
+- **Chat-first desktop workspace (light and dark)**
+  - **Quick switcher** (`Ctrl+K`) for personas, models, chats, screens and server actions; `Ctrl+N` starts a chat and `Ctrl+1` to `Ctrl+5` change screens.
+  - **Server bar** on every screen with status, start/stop/restart and the live log.
+  - Auto-scroll that stays put when you scroll up during a reply, with a **Jump to latest** button.
+  - Shows the model's thinking while it works.
   - Copy and inline **Edit → Save & Resend** on prompts, persisted to SQLite.
   - Markdown & fenced code block rendering with copy buttons.
-  - Inline composer toolbar:
-    - **Model Selector Popover** (Personas at the top + searchable Base Models with param/quant badges & Load/Unload)
-    - **Thinking Budget Popover** (`Off`, `Low 512`, `Medium 2048`, `High 8192`, `Max`)
-    - **Tools & Agent Mode Popover** (individual toggles for every tool)
-    - **Skills Popover** + **`/` slash-command autocomplete**
-    - **Context Ring + Metrics Popover** (`used / ctx_size`, breakdown bar, avg prefill & decode `tk/s`)
+  - Chat header: model and persona picker (with load/unload) and a **context meter** (`used / ctx_size`, breakdown, average speeds)
+  - Composer:
+    - **Thinking** (`Off`, `Low 512`, `Medium 2048`, `High 8192`, `Max`)
+    - **Tools** (a switch for every tool, plus working in a folder)
+    - **Skills** and **`/` autocomplete**
 
 - **Personas (Custom Models)**
-  - Stored in SQLite `personas` table with name, description, target model ID/path, system prompt (with live char/token counter), Group B sampling overrides, and Group A diff view.
-  - One-click **Clone Current**, duplicate, edit, delete, and activate directly from the Chat model picker.
+  - Stored in SQLite `personas` table with name, description, target model ID/path, system prompt (with live char/token counter), answer-style overrides, and a comparison with the running server settings.
+  - **Copy current setup**, duplicate, edit, delete, and activate directly from the Chat model picker.
 
 - **Skills & Reusable Prompt Packs**
   - Create, edit, delete, or import `SKILL.md` files (with YAML frontmatter).
@@ -49,9 +57,11 @@ Running local LLMs with `llama.cpp` gives you full privacy and control, but the 
   - **MCP Client Manager** (`src-tauri/src/mcp_manager.rs`): Supports both `stdio` child processes (with `~` expansion & `.cmd` shim resolution on Windows) and Streamable HTTP endpoints with **Bearer Auth Token** & custom headers (e.g., Coolify, GitHub).
 
 - **Scoped Agent Mode (Local Filesystem)**
-  - Attach a workspace folder directly from the chat **Tools** popover.
+  - Attach a workspace folder from the chat **Tools** menu.
   - Rust-enforced path canonicalization (`src-tauri/src/agent_fs.rs`) blocks `..` traversal, escapes, and deleting/moving the root folder.
   - Read-only tools (`list_dir`, `read_file`) run automatically; mutating tools (`write_file`, `move_path`, `delete_file`) always require inline **Approve / Reject**.
+  - Approval shows a before/after view, and only applies to the version you reviewed: if the file changes in between, you are asked again.
+  - **Undo** any change from its card or the changes list in the composer, also after a restart. Undo never overwrites newer edits. Copies are kept locally for up to 30 days, 50 changes or 2 GB; anything over 500 MB has to be approved without undo.
 
 - **Local-First SQLite Persistence**
   - All sessions, messages (with timing metrics), personas, skills, custom tools, and MCP servers live locally in `sqlite:llama-forge.db` with zero cloud dependency or telemetry.
@@ -120,7 +130,7 @@ This repo includes [`.github/workflows/release.yml`](.github/workflows/release.y
 
 ## Author
 
-Built by **watch-r** with **Gemini (agy)**.
+Built by **watch-r** with **Gemini (agy)** and **Claude (Claude Code)**.
 
 ## License
 
