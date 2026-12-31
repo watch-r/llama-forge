@@ -1,4 +1,5 @@
 use crate::paths::expand_tilde;
+use crate::text::truncate_utf8;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -231,7 +232,7 @@ fn parse_http_json_rpc_body(raw_body: &str) -> Result<Value, String> {
             }
         }
     }
-    last_val.ok_or_else(|| format!("Invalid MCP HTTP response: {}", &trimmed[..trimmed.len().min(200)]))
+    last_val.ok_or_else(|| format!("Invalid MCP HTTP response: {}", truncate_utf8(trimmed, 200)))
 }
 
 fn http_post_json_rpc(
@@ -626,5 +627,12 @@ mod tests {
         let sse_body = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"ok\":true}}\n\n";
         let parsed_sse = parse_http_json_rpc_body(sse_body).unwrap();
         assert_eq!(parsed_sse["id"], 2);
+    }
+
+    #[test]
+    fn reports_invalid_non_ascii_body_without_panicking() {
+        let body = format!("a{}", "é".repeat(200));
+        let err = parse_http_json_rpc_body(&body).unwrap_err();
+        assert!(err.starts_with("Invalid MCP HTTP response: aé"));
     }
 }

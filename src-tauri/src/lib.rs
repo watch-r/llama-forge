@@ -2,6 +2,7 @@ mod agent_fs;
 mod llama_manager;
 mod mcp_manager;
 mod paths;
+mod text;
 
 use llama_manager::LlamaState;
 use mcp_manager::McpState;

@@ -64,6 +64,13 @@ import {
   executeBuiltinTool,
   isBuiltinToolName,
 } from "./lib/builtinTools";
+import { callMcpTool } from "./lib/mcpTools";
+import {
+  cancelToolBatch,
+  createToolBatch,
+  recordToolResult,
+  ToolBatch,
+} from "./lib/toolBatch";
 import {
   ApiChatMessage,
   ApiToolCall,
@@ -141,8 +148,7 @@ type RuntimeDefaults = {
 };
 
 type PendingToolRun = {
-  sessionId: string;
-  apiMessages: ApiChatMessage[];
+  batch: ToolBatch;
   toolCall: ApiToolCall;
   kind: "mcp" | "agent" | "custom";
   toolInfo: McpToolInfo | null;
@@ -220,6 +226,7 @@ function App() {
   const [mcpError, setMcpError] = useState<string | null>(null);
   const [toolCards, setToolCards] = useState<ToolExecutionCard[]>([]);
   const pendingToolsRef = useRef<Record<string, PendingToolRun>>({});
+  const toolBatchRef = useRef<ToolBatch | null>(null);
 
   // Logs & UI
   const [logs, setLogs] = useState<LlamaLogPayload[]>([]);
@@ -709,6 +716,7 @@ function App() {
   };
 
   const handleDeleteSession = async (sessionId: string) => {
+    if (activeSessionId === sessionId) discardToolBatch();
     try {
       await deleteSession(sessionId);
       setSessions((prev) => {
@@ -1003,10 +1011,12 @@ function App() {
           tool_calls: result.toolCalls,
         };
         const nextHistory = [...apiMessages, assistantToolTurn];
-        const autoResults: ApiChatMessage[] = [];
-        let hasPending = false;
+        const batch = createToolBatch(sessionId, nextHistory, result.toolCalls);
+        toolBatchRef.current = batch;
+        let continuation: ApiChatMessage[] | null = null;
 
         for (const tc of result.toolCalls) {
+          if (batch.cancelled) break;
           const cardId = tc.id;
 
           if (isBuiltinToolName(tc.function.name)) {
@@ -1029,12 +1039,7 @@ function App() {
                   durationMs,
                 },
               ]);
-              autoResults.push({
-                role: "tool",
-                tool_call_id: tc.id,
-                name: tc.function.name,
-                content: outputStr,
-              });
+              continuation = recordToolResult(batch, tc.id, outputStr);
             } catch (err) {
               const errMsg = err instanceof Error ? err.message : String(err);
               setToolCards((prev) => [
@@ -1049,12 +1054,11 @@ function App() {
                   durationMs: Math.round(performance.now() - t0),
                 },
               ]);
-              autoResults.push({
-                role: "tool",
-                tool_call_id: tc.id,
-                name: tc.function.name,
-                content: JSON.stringify({ error: errMsg }),
-              });
+              continuation = recordToolResult(
+                batch,
+                tc.id,
+                JSON.stringify({ error: errMsg }),
+              );
             }
             continue;
           }
@@ -1082,12 +1086,7 @@ function App() {
                     durationMs,
                   },
                 ]);
-                autoResults.push({
-                  role: "tool",
-                  tool_call_id: tc.id,
-                  name: tc.function.name,
-                  content: outputStr,
-                });
+                continuation = recordToolResult(batch, tc.id, outputStr);
               } catch (err) {
                 const errMsg = err instanceof Error ? err.message : String(err);
                 setToolCards((prev) => [
@@ -1102,18 +1101,15 @@ function App() {
                     durationMs: Math.round(performance.now() - t0),
                   },
                 ]);
-                autoResults.push({
-                  role: "tool",
-                  tool_call_id: tc.id,
-                  name: tc.function.name,
-                  content: JSON.stringify({ error: errMsg }),
-                });
+                continuation = recordToolResult(
+                  batch,
+                  tc.id,
+                  JSON.stringify({ error: errMsg }),
+                );
               }
             } else {
-              hasPending = true;
               pendingToolsRef.current[cardId] = {
-                sessionId,
-                apiMessages: nextHistory,
+                batch,
                 toolCall: tc,
                 kind: "agent",
                 toolInfo: null,
@@ -1139,10 +1135,8 @@ function App() {
             const matchedCustom =
               customTools.find((t) => t.namespaced_name === tc.function.name) ??
               null;
-            hasPending = true;
             pendingToolsRef.current[cardId] = {
-              sessionId,
-              apiMessages: nextHistory,
+              batch,
               toolCall: tc,
               kind: "custom",
               toolInfo: null,
@@ -1190,11 +1184,11 @@ function App() {
             ]);
             const t0 = performance.now();
             try {
-              const out = await invoke<unknown>("mcp_call_tool", {
-                id: owningServer.id,
-                tool_name: toolInfo.name,
-                arguments_json: tc.function.arguments || "{}",
-              });
+              const out = await callMcpTool(
+                owningServer.id,
+                toolInfo.name,
+                tc.function.arguments || "{}",
+              );
               const outputStr =
                 typeof out === "string" ? out : JSON.stringify(out, null, 2);
               const durationMs = Math.round(performance.now() - t0);
@@ -1205,12 +1199,7 @@ function App() {
                     : c,
                 ),
               );
-              autoResults.push({
-                role: "tool",
-                tool_call_id: tc.id,
-                name: tc.function.name,
-                content: outputStr,
-              });
+              continuation = recordToolResult(batch, tc.id, outputStr);
             } catch (err) {
               const errMsg = err instanceof Error ? err.message : String(err);
               setToolCards((prev) =>
@@ -1225,18 +1214,15 @@ function App() {
                     : c,
                 ),
               );
-              autoResults.push({
-                role: "tool",
-                tool_call_id: tc.id,
-                name: tc.function.name,
-                content: JSON.stringify({ error: errMsg }),
-              });
+              continuation = recordToolResult(
+                batch,
+                tc.id,
+                JSON.stringify({ error: errMsg }),
+              );
             }
           } else {
-            hasPending = true;
             pendingToolsRef.current[cardId] = {
-              sessionId,
-              apiMessages: nextHistory,
+              batch,
               toolCall: tc,
               kind: "mcp",
               toolInfo,
@@ -1257,11 +1243,12 @@ function App() {
           }
         }
 
-        if (!hasPending && autoResults.length > 0) {
+        // Null while approvals are outstanding; the last one answered continues the chat
+        if (continuation && !batch.cancelled) {
           abortRef.current = null;
           setIsStreaming(false);
           setStreamingText(null);
-          await runCompletionRound(sessionId, [...nextHistory, ...autoResults]);
+          await runCompletionRound(sessionId, continuation);
           return;
         }
       }
@@ -1283,6 +1270,25 @@ function App() {
       abortRef.current = null;
       setIsStreaming(false);
       setStreamingText(null);
+    }
+  };
+
+  /** Drops unanswered tool calls so they can't continue a turn the user moved on from. */
+  const discardToolBatch = () => {
+    if (toolBatchRef.current) cancelToolBatch(toolBatchRef.current);
+    toolBatchRef.current = null;
+    pendingToolsRef.current = {};
+    setToolCards([]);
+  };
+
+  const finishToolCall = async (pending: PendingToolRun, content: string) => {
+    const continuation = recordToolResult(
+      pending.batch,
+      pending.toolCall.id,
+      content,
+    );
+    if (continuation) {
+      await runCompletionRound(pending.batch.sessionId, continuation);
     }
   };
 
@@ -1340,11 +1346,11 @@ function App() {
             `Tool '${pending.toolCall.function.name}' is not connected.`,
           );
         }
-        const out = await invoke<unknown>("mcp_call_tool", {
-          id: pending.server.id,
-          tool_name: pending.toolInfo.name,
-          arguments_json: pending.toolCall.function.arguments || "{}",
-        });
+        const out = await callMcpTool(
+          pending.server.id,
+          pending.toolInfo.name,
+          pending.toolCall.function.arguments || "{}",
+        );
         contentStr =
           typeof out === "string" ? out : JSON.stringify(out, null, 2);
       }
@@ -1374,15 +1380,7 @@ function App() {
       );
     }
 
-    await runCompletionRound(pending.sessionId, [
-      ...pending.apiMessages,
-      {
-        role: "tool",
-        tool_call_id: pending.toolCall.id,
-        name: pending.toolCall.function.name,
-        content: contentStr,
-      },
-    ]);
+    await finishToolCall(pending, contentStr);
   };
 
   const handleRejectToolCall = async (cardId: string) => {
@@ -1402,18 +1400,13 @@ function App() {
       ),
     );
 
-    await runCompletionRound(pending.sessionId, [
-      ...pending.apiMessages,
-      {
-        role: "tool",
-        tool_call_id: pending.toolCall.id,
-        name: pending.toolCall.function.name,
-        content: JSON.stringify({
-          status: "rejected",
-          reason: "User rejected tool execution.",
-        }),
-      },
-    ]);
+    await finishToolCall(
+      pending,
+      JSON.stringify({
+        status: "rejected",
+        reason: "User rejected tool execution.",
+      }),
+    );
   };
 
   const handleSendMessage = async (text: string) => {
@@ -1426,6 +1419,8 @@ function App() {
       return;
     }
     setChatError(null);
+    // Clear the previous turn's tool cards and drop any still awaiting approval
+    discardToolBatch();
 
     let sessionId = activeSessionId;
     let history = messages;
@@ -1488,8 +1483,6 @@ function App() {
         updatedHistory,
       );
 
-      // Clear previous turn's finished tool cards so they never linger on unrelated messages
-      setToolCards([]);
       setAttachedSkillIds([]);
 
       await runCompletionRound(sessionId, apiMessages);
@@ -1511,7 +1504,7 @@ function App() {
     }
     abortRef.current?.abort();
     setChatError(null);
-    setToolCards([]);
+    discardToolBatch();
 
     try {
       await updateMessageContent(msg.id, newContent);
@@ -1705,10 +1698,10 @@ function App() {
           isConfigDirty={isConfigDirty}
           onSelectSession={(id) => {
             setActiveSessionId(id);
-            setToolCards([]);
+            discardToolBatch();
           }}
           onNewSession={() => {
-            setToolCards([]);
+            discardToolBatch();
             setAttachedSkillIds([]);
             void handleNewSession();
           }}

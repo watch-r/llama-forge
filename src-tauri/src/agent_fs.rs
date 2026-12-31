@@ -1,4 +1,5 @@
 use crate::paths::expand_tilde;
+use crate::text::truncate_utf8;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
@@ -23,46 +24,62 @@ fn canonical_root(root: &str) -> Result<PathBuf, String> {
     Ok(canon)
 }
 
-/// Safely resolves a relative path inside `root`, rejecting traversal (`..`)
-/// or absolute paths that escape the attached workspace folder.
-fn resolve_scoped_path(root: &Path, rel_path: &str, must_exist: bool) -> Result<PathBuf, String> {
+/// Normalizes a workspace-relative path, rejecting traversal (`..`) and absolute paths.
+fn clean_relative_path(rel_path: &str) -> Result<PathBuf, String> {
     let trimmed = rel_path.trim().replace('\\', "/");
-    let cleaned = if trimmed.is_empty() || trimmed == "." || trimmed == "/" {
-        PathBuf::new()
-    } else {
-        let p = Path::new(&trimmed);
-        let mut safe = PathBuf::new();
-        for comp in p.components() {
-            match comp {
-                Component::Normal(c) => safe.push(c),
-                Component::CurDir => {}
-                Component::ParentDir => {
-                    return Err(
-                        "Path traversal ('..') is blocked outside the attached Agent folder."
-                            .to_string(),
-                    );
-                }
-                Component::RootDir | Component::Prefix(_) => {
-                    return Err("Use a relative path inside the attached Agent folder.".to_string());
-                }
+    let mut safe = PathBuf::new();
+    if trimmed == "/" {
+        return Ok(safe);
+    }
+    for comp in Path::new(&trimmed).components() {
+        match comp {
+            Component::Normal(c) => safe.push(c),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                return Err(
+                    "Path traversal ('..') is blocked outside the attached Agent folder."
+                        .to_string(),
+                );
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err("Use a relative path inside the attached Agent folder.".to_string());
             }
         }
-        safe
-    };
+    }
+    Ok(safe)
+}
 
+/// Resolves an existing entry without following it if it is itself a symlink, so
+/// delete and move act on the link rather than on whatever it points to.
+fn resolve_scoped_entry(root: &Path, rel_path: &str) -> Result<PathBuf, String> {
+    let cleaned = clean_relative_path(rel_path)?;
+    let (Some(parent), Some(name)) = (cleaned.parent(), cleaned.file_name()) else {
+        return Ok(root.to_path_buf());
+    };
+    let entry = resolve_scoped_path(root, &parent.to_string_lossy(), true)?.join(name);
+    fs::symlink_metadata(&entry).map_err(|e| format!("Path does not exist '{rel_path}': {e}"))?;
+    Ok(entry)
+}
+
+/// Safely resolves a relative path inside `root`, following symlinks and rejecting
+/// any path that escapes the attached workspace folder.
+fn resolve_scoped_path(root: &Path, rel_path: &str, must_exist: bool) -> Result<PathBuf, String> {
+    let cleaned = clean_relative_path(rel_path)?;
     let candidate = root.join(&cleaned);
     if must_exist {
         let canon = fs::canonicalize(&candidate)
-            .map_err(|e| format!("Path does not exist '{trimmed}': {e}"))?;
+            .map_err(|e| format!("Path does not exist '{rel_path}': {e}"))?;
         if !canon.starts_with(root) {
             return Err("Resolved path escapes the attached Agent folder.".to_string());
         }
         return Ok(canon);
     }
 
-    // For write / move destination: ensure nearest existing ancestor is inside root
+    // For write / move destination: ensure nearest existing ancestor is inside root.
+    // symlink_metadata (unlike exists) also sees dangling symlinks, which then fail to
+    // canonicalize below instead of being written through to a target outside root.
     let mut check = candidate.as_path();
-    while !check.exists() {
+    while fs::symlink_metadata(check).is_err() {
         match check.parent() {
             Some(parent) => check = parent,
             None => return Err("Invalid destination path.".to_string()),
@@ -161,11 +178,16 @@ pub fn agent_write_file(root: String, rel_path: String, content: String) -> Resu
 #[tauri::command]
 pub fn agent_move_path(root: String, from_path: String, to_path: String) -> Result<String, String> {
     let root_canon = canonical_root(&root)?;
-    let src = resolve_scoped_path(&root_canon, &from_path, true)?;
+    let src = resolve_scoped_entry(&root_canon, &from_path)?;
     if src == root_canon {
         return Err("Refusing to move the attached root workspace folder.".to_string());
     }
     let dst = resolve_scoped_path(&root_canon, &to_path, false)?;
+    if fs::symlink_metadata(&dst).is_ok() {
+        return Err(format!(
+            "Destination '{to_path}' already exists. Choose another name or delete it first."
+        ));
+    }
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed creating destination directory: {e}"))?;
@@ -178,11 +200,11 @@ pub fn agent_move_path(root: String, from_path: String, to_path: String) -> Resu
 #[tauri::command]
 pub fn agent_delete_file(root: String, rel_path: String) -> Result<String, String> {
     let root_canon = canonical_root(&root)?;
-    let target = resolve_scoped_path(&root_canon, &rel_path, true)?;
+    let target = resolve_scoped_entry(&root_canon, &rel_path)?;
     if target == root_canon {
         return Err("Refusing to delete the attached root workspace folder.".to_string());
     }
-    if target.is_dir() {
+    if target.is_dir() && !target.is_symlink() {
         fs::remove_dir_all(&target).map_err(|e| format!("Failed deleting directory: {e}"))?;
     } else {
         fs::remove_file(&target).map_err(|e| format!("Failed deleting file: {e}"))?;
@@ -252,7 +274,7 @@ pub async fn execute_http_tool(
 
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
         if text.len() > 20_000 {
-            Ok(format!("{}\n... [truncated]", &text[..20_000]))
+            Ok(format!("{}\n... [truncated]", truncate_utf8(&text, 20_000)))
         } else {
             Ok(text)
         }
@@ -292,5 +314,117 @@ mod tests {
         assert!(agent_read_file(root_str, "moved.txt".into()).is_err());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Creates `<temp>/<name>/root`, returning (outer dir, root dir, root string).
+    #[cfg(unix)]
+    fn workspace(name: &str) -> (PathBuf, PathBuf, String) {
+        let outer = std::env::temp_dir().join(format!("llama_forge_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&outer);
+        let root = outer.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let root_str = root.to_string_lossy().into_owned();
+        (outer, root, root_str)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_refuses_dangling_symlink_out_of_root() {
+        let (outer, root, root_str) = workspace("dangling_write");
+        let outside = outer.join("outside.txt");
+        std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+
+        let result = agent_write_file(root_str, "link".into(), "x".into());
+
+        assert!(!outside.exists(), "write escaped the workspace");
+        assert!(result.is_err());
+        let _ = fs::remove_dir_all(&outer);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_removes_symlink_but_keeps_its_target() {
+        let (outer, root, root_str) = workspace("delete_link");
+        fs::create_dir(root.join("real")).unwrap();
+        fs::write(root.join("real/file"), "x").unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("alias")).unwrap();
+
+        agent_delete_file(root_str, "alias".into()).unwrap();
+
+        assert!(root.join("real/file").exists(), "symlink target was deleted");
+        assert!(fs::symlink_metadata(root.join("alias")).is_err());
+        let _ = fs::remove_dir_all(&outer);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_refuses_path_through_symlinked_parent_outside_root() {
+        let (outer, root, root_str) = workspace("delete_via_link");
+        fs::create_dir(outer.join("other")).unwrap();
+        fs::write(outer.join("other/file"), "x").unwrap();
+        std::os::unix::fs::symlink(outer.join("other"), root.join("alias")).unwrap();
+
+        assert!(agent_delete_file(root_str, "alias/file".into()).is_err());
+
+        assert!(outer.join("other/file").exists());
+        let _ = fs::remove_dir_all(&outer);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn move_renames_symlink_but_keeps_its_target() {
+        let (outer, root, root_str) = workspace("move_link");
+        fs::write(root.join("real"), "x").unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("alias")).unwrap();
+
+        agent_move_path(root_str, "alias".into(), "renamed".into()).unwrap();
+
+        assert!(root.join("real").exists(), "symlink target was moved");
+        assert!(fs::symlink_metadata(root.join("alias")).is_err());
+        assert!(fs::symlink_metadata(root.join("renamed")).unwrap().is_symlink());
+        let _ = fs::remove_dir_all(&outer);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn move_refuses_to_overwrite_existing_destination() {
+        let (outer, root, root_str) = workspace("move_overwrite");
+        fs::write(root.join("a"), "A").unwrap();
+        fs::write(root.join("b"), "B").unwrap();
+
+        let result = agent_move_path(root_str, "a".into(), "b".into());
+
+        assert_eq!(fs::read_to_string(root.join("b")).unwrap(), "B");
+        assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "A");
+        assert!(result.is_err());
+        let _ = fs::remove_dir_all(&outer);
+    }
+
+    #[test]
+    fn http_tool_truncates_long_non_ascii_response() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        // Byte 20,000 falls inside an 'é'.
+        let body = format!("a{}", "é".repeat(15_000));
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0u8; 2048]);
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(body.as_bytes()).unwrap();
+        });
+
+        let result = tauri::async_runtime::block_on(execute_http_tool(
+            "GET".into(),
+            url,
+            HashMap::new(),
+            None,
+        ));
+        server.join().unwrap();
+
+        let text = result.unwrap();
+        assert!(text.ends_with("é\n... [truncated]"));
+        assert!(text.len() <= 20_000 + "\n... [truncated]".len());
     }
 }

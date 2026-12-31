@@ -149,34 +149,34 @@ export async function executeAgentTool(
     case "agent__list_dir": {
       const res = await invoke<unknown>("agent_list_dir", {
         root,
-        rel_path: String(args.rel_path ?? "."),
+        relPath: String(args.rel_path ?? "."),
       });
       return JSON.stringify(res, null, 2);
     }
     case "agent__read_file": {
       return await invoke<string>("agent_read_file", {
         root,
-        rel_path: String(args.rel_path ?? ""),
+        relPath: String(args.rel_path ?? ""),
       });
     }
     case "agent__write_file": {
       return await invoke<string>("agent_write_file", {
         root,
-        rel_path: String(args.rel_path ?? ""),
+        relPath: String(args.rel_path ?? ""),
         content: String(args.content ?? ""),
       });
     }
     case "agent__move_path": {
       return await invoke<string>("agent_move_path", {
         root,
-        from_path: String(args.from_path ?? ""),
-        to_path: String(args.to_path ?? ""),
+        fromPath: String(args.from_path ?? ""),
+        toPath: String(args.to_path ?? ""),
       });
     }
     case "agent__delete_file": {
       return await invoke<string>("agent_delete_file", {
         root,
-        rel_path: String(args.rel_path ?? ""),
+        relPath: String(args.rel_path ?? ""),
       });
     }
     default:
