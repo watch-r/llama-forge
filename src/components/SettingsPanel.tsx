@@ -244,7 +244,7 @@ export function SettingsPanel({
 
       <Section id="set-about" title="About">
         <p className="max-w-[60ch] text-sm text-dim">
-          llama-forge 0.1.0, MIT licensed. Built by watch-r in collaboration with Gemini (agy)
+          llama-forge 0.2.0, MIT licensed. Built by watch-r in collaboration with Gemini (agy)
           and Claude (Claude Code). Your chats and settings stay on this computer, with no telemetry.
         </p>
       </Section>

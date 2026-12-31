@@ -1,8 +1,10 @@
 [package]
 name = "llama-forge"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local-first Tauri v2 desktop studio for llama.cpp (router mode, personas, skills, MCP, and scoped agent tools)."
 authors = ["watch-r"]
+license = "MIT"
+repository = "https://github.com/watch-r/llama-forge"
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
