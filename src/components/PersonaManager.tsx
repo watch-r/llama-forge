@@ -10,6 +10,7 @@ import { Persona, PersonaInput } from "../db/personas";
 import { RouterModel } from "../lib/modelsApi";
 import { shortModelName } from "./ModelPicker";
 import { SamplingControlsGrid } from "./SamplingControlsGrid";
+import { PathInput } from "./PathInput";
 import { SelectMenu } from "./SelectMenu";
 import {
   Button,
@@ -348,14 +349,13 @@ export function PersonaManager({
                       onChange={(v) => setDraft({ ...draft, model_path: v })}
                     />
                   ) : (
-                    <input
+                    <PathInput
                       id="persona-model"
-                      type="text"
-                      spellCheck={false}
+                      kind="gguf"
+                      label="Model"
                       value={draft.model_path}
-                      onChange={(e) => setDraft({ ...draft, model_path: e.target.value })}
+                      onChange={(model_path) => setDraft({ ...draft, model_path })}
                       placeholder="Model name or /path/to/model.gguf"
-                      className={`${inputClass} h-9 font-mono`}
                     />
                   )}
                 </Field>

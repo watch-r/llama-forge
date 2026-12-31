@@ -1,5 +1,6 @@
 import { CSSProperties, useEffect, useState } from "react";
 import { LlamaParamDef, ParamValue } from "../config/llamaParams";
+import { PathInput } from "./PathInput";
 import { SelectMenu } from "./SelectMenu";
 import { inputClass, Switch } from "./ui";
 
@@ -58,10 +59,10 @@ export function ParamRow({
   const min = def.min ?? 0;
   const max = def.max ?? 100;
   const clamped = Math.min(max, Math.max(min, Number(value)));
-  const wide = def.key.endsWith("_dir"); // paths need the full row
+  const isFolder = def.key.endsWith("_dir"); // paths need the full row
 
   return (
-    <div className={`grid items-start gap-x-8 gap-y-2 py-3.5 ${wide ? "" : "@xl:grid-cols-[1fr_15rem]"}`}>
+    <div className={`grid items-start gap-x-8 gap-y-2 py-3.5 ${isFolder ? "" : "@xl:grid-cols-[1fr_15rem]"}`}>
       <div className="min-w-0">
         <div className="flex flex-wrap items-baseline gap-x-2">
           <label htmlFor={id} className="text-sm font-semibold">
@@ -113,6 +114,14 @@ export function ParamRow({
             />
           </div>
         </div>
+      ) : isFolder ? (
+        <PathInput
+          id={id}
+          kind="folder"
+          label={def.label}
+          value={String(value)}
+          onChange={onChange}
+        />
       ) : (
         <input
           id={id}

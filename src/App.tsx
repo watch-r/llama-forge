@@ -13,14 +13,10 @@ import Database from "@tauri-apps/plugin-sql";
 import {
   buildServerArgs,
   computeServerConfigHash,
-  DEFAULT_BINARY_PATH,
   extractModelName,
-  getDefaultParams,
   isRouterMode,
   ParamValue,
   ParamValues,
-  SAMPLING_PARAMS,
-  SERVER_STARTUP_PARAMS,
 } from "./config/llamaParams";
 import {
   createPersona,
@@ -105,6 +101,7 @@ import {
   unloadRouterModel,
   waitForModelStatus,
 } from "./lib/modelsApi";
+import { loadSettings, parseSettings, saveSettings } from "./lib/settings";
 import { ChatWorkspace } from "./components/ChatWorkspace";
 import { Command, CommandPalette } from "./components/CommandPalette";
 import { LlamaStatus, LogEntry, ServerBar } from "./components/ServerBar";
@@ -175,14 +172,15 @@ type PendingToolRun = {
 function App() {
   const [activeTab, setActiveTab] = useState<Tab>("chat");
   const [dbStatus, setDbStatus] = useState<DbStatus>({ state: "checking" });
-  const [binaryPath, setBinaryPath] = useState(DEFAULT_BINARY_PATH);
-  const [modelPath, setModelPath] = useState("");
-  const [systemPrompt, setSystemPrompt] = useState("");
-  const [serverFlags, setServerFlags] = useState<ParamValues>(() =>
-    getDefaultParams(SERVER_STARTUP_PARAMS),
+  const [{ settings: saved, firstRun }] = useState(loadSettings);
+  const [binaryPath, setBinaryPath] = useState(saved.binaryPath);
+  const [modelPath, setModelPath] = useState(saved.modelPath);
+  const [systemPrompt, setSystemPrompt] = useState(saved.systemPrompt);
+  const [serverFlags, setServerFlags] = useState<ParamValues>(
+    saved.serverFlags,
   );
-  const [samplerParams, setSamplerParams] = useState<ParamValues>(() =>
-    getDefaultParams(SAMPLING_PARAMS),
+  const [samplerParams, setSamplerParams] = useState<ParamValues>(
+    saved.samplerParams,
   );
   const [startedConfigHash, setStartedConfigHash] = useState<string | null>(
     null,
@@ -199,7 +197,9 @@ function App() {
 
   // Personas
   const [personas, setPersonas] = useState<Persona[]>([]);
-  const [activePersonaId, setActivePersonaId] = useState<string | null>(null);
+  const [activePersonaId, setActivePersonaId] = useState<string | null>(
+    saved.activePersonaId,
+  );
   const [personaError, setPersonaError] = useState<string | null>(null);
   const [personaNotice, setPersonaNotice] = useState<PersonaNotice | null>(null);
 
@@ -208,9 +208,11 @@ function App() {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [models, setModels] = useState<RouterModel[]>([]);
-  const [activeModelId, setActiveModelId] = useState<string | null>(null);
+  const [activeModelId, setActiveModelId] = useState<string | null>(
+    saved.activeModelId,
+  );
   const [reasoningBudget, setReasoningBudget] =
-    useState<ReasoningBudgetPreset>("off");
+    useState<ReasoningBudgetPreset>(saved.reasoningBudget);
   const [streamingText, setStreamingText] = useState<string | null>(null);
   const [thinkingText, setThinkingText] = useState("");
   const [streamSessionId, setStreamSessionId] = useState<string | null>(null);
@@ -227,13 +229,13 @@ function App() {
   const [skillError, setSkillError] = useState<string | null>(null);
   const [attachedSkillIds, setAttachedSkillIds] = useState<string[]>([]);
   const [enabledBuiltinToolIds, setEnabledBuiltinToolIds] = useState<string[]>(
-    [],
+    saved.enabledBuiltinToolIds,
   );
   const [disabledMcpToolNames, setDisabledMcpToolNames] = useState<string[]>(
-    [],
+    saved.disabledMcpToolNames,
   );
   const [agentModeEnabled, setAgentModeEnabled] = useState(false);
-  const [agentRootPath, setAgentRootPath] = useState("");
+  const [agentRootPath, setAgentRootPath] = useState(saved.agentRootPath);
 
   // MCP
   const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
@@ -266,6 +268,34 @@ function App() {
     isServerActive &&
     startedConfigHash !== null &&
     currentConfigHash !== startedConfigHash;
+
+  useEffect(() => {
+    saveSettings({
+      binaryPath,
+      modelPath,
+      systemPrompt,
+      serverFlags,
+      samplerParams,
+      activePersonaId,
+      activeModelId,
+      reasoningBudget,
+      enabledBuiltinToolIds,
+      disabledMcpToolNames,
+      agentRootPath,
+    });
+  }, [
+    binaryPath,
+    modelPath,
+    systemPrompt,
+    serverFlags,
+    samplerParams,
+    activePersonaId,
+    activeModelId,
+    reasoningBudget,
+    enabledBuiltinToolIds,
+    disabledMcpToolNames,
+    agentRootPath,
+  ]);
 
   const activePersona = useMemo(
     () => personas.find((p) => p.id === activePersonaId) ?? null,
@@ -348,6 +378,34 @@ function App() {
     }
   }, [loadData]);
 
+  /** Windows and macOS use other paths and devices than the built-in defaults. */
+  const applySystemDefaults = useCallback(async () => {
+    try {
+      const defaults = await invoke<RuntimeDefaults>("get_runtime_defaults");
+      if (defaults.os !== "windows" && defaults.os !== "macos") return;
+      setBinaryPath(defaults.binary_path);
+      setServerFlags((prev) => ({
+        ...prev,
+        models_dir: defaults.models_dir,
+        device: defaults.device,
+      }));
+    } catch {
+      // Ignore outside Tauri runtime
+    }
+  }, []);
+
+  const handleResetSettings = () => {
+    const defaults = parseSettings(null);
+    setBinaryPath(defaults.binaryPath);
+    setModelPath(defaults.modelPath);
+    setServerFlags(defaults.serverFlags);
+    setSamplerParams(defaults.samplerParams);
+    setActivePersonaId(null);
+    setSystemPrompt("");
+    setPersonaNotice(null);
+    void applySystemDefaults();
+  };
+
   const refreshStatus = useCallback(async () => {
     try {
       const status = await invoke<LlamaStatusResponse>("get_llama_status");
@@ -364,20 +422,7 @@ function App() {
   useEffect(() => {
     void checkDatabase();
     void refreshStatus();
-    void invoke<RuntimeDefaults>("get_runtime_defaults")
-      .then((defaults) => {
-        if (defaults.os === "windows" || defaults.os === "macos") {
-          setBinaryPath(defaults.binary_path);
-          setServerFlags((prev) => ({
-            ...prev,
-            models_dir: defaults.models_dir,
-            device: defaults.device,
-          }));
-        }
-      })
-      .catch(() => {
-        // Ignore outside Tauri runtime
-      });
+    if (firstRun) void applySystemDefaults(); // later runs keep what was saved
 
     const unlistenPromise = listen<LogEntry>("llama-log", (event) => {
       setLogs((prev) => [...prev.slice(-499), event.payload]);
@@ -391,7 +436,7 @@ function App() {
       window.clearInterval(interval);
       void unlistenPromise.then((unlisten) => unlisten());
     };
-  }, [checkDatabase, refreshStatus]);
+  }, [checkDatabase, refreshStatus, applySystemDefaults, firstRun]);
 
   const refreshModels = useCallback(
     async (portOverride?: number) => {
@@ -1903,6 +1948,7 @@ function App() {
             onModelPathChange={setModelPath}
             onServerFlagChange={handleServerFlagChange}
             onSamplerParamChange={handleSamplerParamChange}
+            onReset={handleResetSettings}
           />
         )}
         </main>

@@ -6,6 +6,7 @@ import { Skill } from "../db/skills";
 import { AGENT_TOOLS } from "../lib/agentTools";
 import { BUILTIN_TOOLS } from "../lib/builtinTools";
 import { REASONING_BUDGET_OPTIONS, ReasoningBudgetPreset } from "../lib/chatStream";
+import { BrowseButton } from "./PathInput";
 import { Button, inputClass, Popover, Switch } from "./ui";
 
 function TriggerLabel({
@@ -167,8 +168,9 @@ function ToolsPanel({
 }: ToolsMenuProps & { agentOn: boolean; count: number }) {
   const [folder, setFolder] = useState(agentRootPath);
 
-  const attach = () => {
-    const path = folder.trim();
+  const attach = (picked = folder) => {
+    const path = picked.trim();
+    setFolder(path);
     onSetAgentRootPath(path);
     if (path && !agentModeEnabled) onToggleAgentMode();
   };
@@ -190,7 +192,7 @@ function ToolsPanel({
             label="Work in a folder"
           />
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap justify-end gap-2">
           <input
             type="text"
             aria-label="Folder path"
@@ -201,7 +203,13 @@ function ToolsPanel({
             placeholder="~/Projects/my-folder"
             className={`${inputClass} h-8 font-mono`}
           />
-          <Button onClick={attach} disabled={folder.trim() === agentRootPath && agentOn}>
+          <BrowseButton
+            kind="folder"
+            current={folder}
+            label="Browse for a folder to work in"
+            onPick={attach}
+          />
+          <Button onClick={() => attach()} disabled={folder.trim() === agentRootPath && agentOn}>
             Use folder
           </Button>
         </div>

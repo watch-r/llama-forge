@@ -131,6 +131,7 @@ pub fn run() {
         .manage(llama_state)
         .manage(mcp_state)
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_sql::Builder::default()
                 .add_migrations("sqlite:llama-forge.db", migrations)

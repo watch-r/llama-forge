@@ -60,6 +60,35 @@ export function IconButton({
   );
 }
 
+/** Second step of a risky action; leaving or Escape backs out. */
+function ConfirmStep({
+  label,
+  children,
+  onConfirm,
+  onCancel,
+}: {
+  label: string;
+  children: ReactNode;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <Button
+      variant="danger"
+      autoFocus
+      aria-label={`Confirm: ${label}`}
+      onBlur={onCancel}
+      onKeyDown={(e) => e.key === "Escape" && onCancel()}
+      onClick={() => {
+        onCancel();
+        onConfirm();
+      }}
+    >
+      {children}
+    </Button>
+  );
+}
+
 /** Trash button that asks once more before deleting. */
 export function DeleteButton({
   label,
@@ -69,25 +98,32 @@ export function DeleteButton({
   onDelete: () => void;
 }) {
   const [armed, setArmed] = useState(false);
-  if (!armed) {
-    return (
-      <IconButton icon={Trash2} label={label} onClick={() => setArmed(true)} />
-    );
-  }
-  return (
-    <Button
-      variant="danger"
-      autoFocus
-      aria-label={`Confirm: ${label}`}
-      onBlur={() => setArmed(false)}
-      onKeyDown={(e) => e.key === "Escape" && setArmed(false)}
-      onClick={() => {
-        setArmed(false);
-        onDelete();
-      }}
-    >
+  return armed ? (
+    <ConfirmStep label={label} onConfirm={onDelete} onCancel={() => setArmed(false)}>
       Delete?
-    </Button>
+    </ConfirmStep>
+  ) : (
+    <IconButton icon={Trash2} label={label} onClick={() => setArmed(true)} />
+  );
+}
+
+/** Text button that asks once more before running. */
+export function ConfirmButton({
+  label,
+  confirmLabel,
+  onConfirm,
+}: {
+  label: string;
+  confirmLabel: string;
+  onConfirm: () => void;
+}) {
+  const [armed, setArmed] = useState(false);
+  return armed ? (
+    <ConfirmStep label={label} onConfirm={onConfirm} onCancel={() => setArmed(false)}>
+      {confirmLabel}
+    </ConfirmStep>
+  ) : (
+    <Button onClick={() => setArmed(true)}>{label}</Button>
   );
 }
 

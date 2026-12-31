@@ -6,10 +6,12 @@ import {
   ParamValues,
   SERVER_STARTUP_PARAMS,
 } from "../config/llamaParams";
+import { PathKind } from "../lib/pickPath";
 import { getTheme, setTheme, ThemeChoice } from "../lib/theme";
 import { ParamRow } from "./ParamRow";
+import { PathInput } from "./PathInput";
 import { SamplingControlsGrid } from "./SamplingControlsGrid";
-import { Button, inputClass, Section, Split, useCopied } from "./ui";
+import { Button, ConfirmButton, Section, Split, useCopied } from "./ui";
 
 type SettingsPanelProps = {
   binaryPath: string;
@@ -21,6 +23,7 @@ type SettingsPanelProps = {
   onModelPathChange: (value: string) => void;
   onServerFlagChange: (key: string, value: ParamValue) => void;
   onSamplerParamChange: (key: string, value: ParamValue) => void;
+  onReset: () => void;
 };
 
 const RUNTIME_KEYS = ["models_dir", "models_max", "device"];
@@ -32,6 +35,7 @@ const SECTIONS = [
   ["set-command", "Launch command"],
   ["set-sampling", "Answer style"],
   ["set-appearance", "Appearance"],
+  ["set-reset", "Reset"],
   ["set-about", "About"],
 ];
 
@@ -51,6 +55,7 @@ export function SettingsPanel({
   onModelPathChange,
   onServerFlagChange,
   onSamplerParamChange,
+  onReset,
 }: SettingsPanelProps) {
   const [theme, setThemeState] = useState(getTheme);
   const [copied, copy] = useCopied();
@@ -77,6 +82,7 @@ export function SettingsPanel({
 
   const pathRow = (
     id: string,
+    kind: PathKind,
     label: string,
     hint: string,
     value: string,
@@ -88,14 +94,13 @@ export function SettingsPanel({
         {label}
       </label>
       <p className="mt-0.5 mb-2 text-xs text-dim">{hint}</p>
-      <input
+      <PathInput
         id={id}
-        type="text"
-        spellCheck={false}
+        kind={kind}
+        label={label}
         value={value}
         placeholder={placeholder}
-        onChange={(e) => onChange(e.target.value)}
-        className={`${inputClass} h-9 font-mono`}
+        onChange={onChange}
       />
     </div>
   );
@@ -122,6 +127,7 @@ export function SettingsPanel({
         <div className="divide-y divide-line/60">
           {pathRow(
             "binary-path",
+            "program",
             "llama-server program",
             "Full path, or just the name if it is on your PATH.",
             binaryPath,
@@ -131,6 +137,7 @@ export function SettingsPanel({
           {rows((k) => RUNTIME_KEYS.includes(k))}
           {pathRow(
             "single-model-path",
+            "gguf",
             "Single model file",
             routerMode
               ? "Only used when the models folder above is empty."
@@ -204,6 +211,21 @@ export function SettingsPanel({
             </label>
           ))}
         </fieldset>
+      </Section>
+
+      <Section
+        id="set-reset"
+        title="Reset"
+        description="Puts paths, server flags and answer style back to their defaults and stops using the current persona. Your chats, saved personas, skills, tools and theme stay."
+        action={
+          <ConfirmButton
+            label="Reset to defaults"
+            confirmLabel="Reset settings?"
+            onConfirm={onReset}
+          />
+        }
+      >
+        {null}
       </Section>
 
       <Section id="set-about" title="About">
