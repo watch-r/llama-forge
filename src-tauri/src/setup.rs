@@ -83,19 +83,58 @@ fn is_model(path: &Path) -> bool {
         && path.is_file()
 }
 
-/// Counts as router mode does: single files, plus one model per subfolder.
-fn count_models(dir: &Path) -> Option<usize> {
-    let entries = fs::read_dir(dir).ok()?;
-    let count = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|path| {
-            is_model(path)
-                || fs::read_dir(path)
-                    .is_ok_and(|inner| inner.flatten().any(|f| is_model(&f.path())))
+#[derive(Debug, Serialize)]
+pub struct ModelFile {
+    /// The name router mode gives the model.
+    pub id: String,
+    pub path: String,
+    /// The vision add-on, which takes memory too.
+    pub mmproj: Option<String>,
+    pub bytes: u64,
+}
+
+fn size(path: &Path) -> u64 {
+    fs::metadata(path).map_or(0, |m| m.len())
+}
+
+impl ModelFile {
+    pub fn single(path: &Path) -> Option<Self> {
+        is_model(path).then(|| Self {
+            id: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+            path: path.to_string_lossy().into_owned(),
+            mmproj: None,
+            bytes: size(path),
         })
-        .count();
-    Some(count)
+    }
+
+    /// One model in its own folder, maybe split over files or with a vision add-on.
+    fn folder(dir: &Path) -> Option<Self> {
+        let mut files: Vec<PathBuf> =
+            fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).collect();
+        files.sort();
+        let parts: Vec<&PathBuf> = files.iter().filter(|f| is_model(f)).collect();
+        let mmproj = files.iter().find(|f| {
+            let name = f.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+            name.starts_with("mmproj") && name.ends_with(".gguf")
+        });
+        Some(Self {
+            id: dir.file_name()?.to_string_lossy().into_owned(),
+            path: parts.first()?.to_string_lossy().into_owned(),
+            mmproj: mmproj.map(|f| f.to_string_lossy().into_owned()),
+            bytes: parts.iter().map(|f| size(f)).sum(),
+        })
+    }
+}
+
+/// Lists models as router mode does: single files, plus one model per subfolder.
+pub fn list_models(dir: &Path) -> Option<Vec<ModelFile>> {
+    let mut models: Vec<ModelFile> = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| ModelFile::single(&e.path()).or_else(|| ModelFile::folder(&e.path())))
+        .collect();
+    models.sort_by_key(|m| m.id.to_lowercase());
+    Some(models)
 }
 
 fn models_in(dir: &str) -> Option<usize> {
@@ -103,7 +142,7 @@ fn models_in(dir: &str) -> Option<usize> {
     if dir.is_empty() {
         return None;
     }
-    count_models(Path::new(&dir))
+    list_models(Path::new(&dir)).map(|models| models.len())
 }
 
 #[tauri::command]
@@ -157,7 +196,7 @@ mod tests {
     }
 
     #[test]
-    fn counts_models_like_router_mode() {
+    fn lists_models_like_router_mode() {
         let dir = TempDir::new("models");
         for f in [
             "one.gguf",
@@ -172,8 +211,17 @@ mod tests {
         ] {
             dir.file(f);
         }
-        assert_eq!(count_models(&dir.0), Some(3));
-        assert_eq!(count_models(&dir.0.join("missing")), None);
+        let models = list_models(&dir.0).unwrap();
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["one", "shards", "TWO"]);
+        assert!(models[1].path.ends_with("big-00001-of-00002.gguf"));
+        assert_eq!(models[1].bytes, 2);
+        assert!(list_models(&dir.0.join("missing")).is_none());
+
+        dir.file("vision/model.gguf");
+        let vision = list_models(&dir.0).unwrap().pop().unwrap();
+        assert_eq!(vision.id, "vision");
+        assert!(vision.mmproj.unwrap().ends_with("mmproj-F16.gguf"));
         assert_eq!(models_in(" "), None);
     }
 

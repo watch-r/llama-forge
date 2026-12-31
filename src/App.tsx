@@ -111,6 +111,8 @@ import {
   unloadRouterModel,
   waitForModelStatus,
 } from "./lib/modelsApi";
+import { ModelFile, pickTuned } from "./lib/tuner";
+import { useTuner } from "./lib/useTuner";
 import { loadSettings, parseSettings, saveSettings } from "./lib/settings";
 import { ChatWorkspace } from "./components/ChatWorkspace";
 import { Command, CommandPalette } from "./components/CommandPalette";
@@ -266,6 +268,8 @@ function App() {
   // Logs & UI
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [busy, setBusy] = useState(false);
+  const tuner = useTuner();
+  const locked = busy || tuner.running;
   const [logOpen, setLogOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
 
@@ -609,6 +613,7 @@ function App() {
   );
 
   const handleStart = async () => {
+    if (tuner.running) return; // it would distort the measurement
     setBusy(true);
     setPersonaNotice(null);
     const launchHash = currentConfigHash;
@@ -655,6 +660,33 @@ function App() {
       }));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleStartTuning = async (model: ModelFile) => {
+    if (isServerActive) await handleStop();
+    await tuner.start(binaryPath, model, serverFlags);
+  };
+
+  const handleSaveTunedPersona = async (model: ModelFile, flags: ParamValues) => {
+    try {
+      const names = new Set(personas.map((p) => p.name));
+      const base = `${model.id} tuned`;
+      let name = base;
+      for (let n = 2; names.has(name); n++) name = `${base} ${n}`;
+      const created = await createPersona({
+        name,
+        description: "Tuned for this computer",
+        model_path: routerMode ? model.id : model.path,
+        system_prompt: "",
+        server_flags: { ...serverFlags, ...pickTuned(flags) },
+        sampler_params: { ...samplerParams },
+      });
+      setPersonas((prev) => [created, ...prev]);
+      setPersonaError(null);
+    } catch (err) {
+      setPersonaError(err instanceof Error ? err.message : String(err));
+      throw err;
     }
   };
 
@@ -1866,7 +1898,7 @@ function App() {
                       {personaNotice.kind === "restart" && (
                         <Button
                           variant="primary"
-                          disabled={busy || (!routerMode && !modelPath.trim())}
+                          disabled={locked || (!routerMode && !modelPath.trim())}
                           onClick={() => void handleStart()}
                         >
                           Start server
@@ -1889,7 +1921,7 @@ function App() {
             binaryPath={binaryPath}
             modelsDir={String(serverFlags.models_dir ?? "")}
             serverRunning={isServerActive}
-            busy={busy}
+            busy={locked}
             onBinaryPathChange={setBinaryPath}
             onModelsDirChange={(v) => handleServerFlagChange("models_dir", v)}
             onFinish={() => {
@@ -1932,7 +1964,7 @@ function App() {
             skills={skills}
             attachedSkillIds={attachedSkillIds}
             serverStatus={server.status}
-            serverBusy={busy}
+            serverBusy={locked}
             isConfigDirty={isConfigDirty}
             onSelectSession={openSession}
             onNewSession={startNewChat}
@@ -2066,6 +2098,16 @@ function App() {
             onServerFlagChange={handleServerFlagChange}
             onSamplerParamChange={handleSamplerParamChange}
             onReset={handleResetSettings}
+            tuning={{
+              tuner,
+              activeModelId,
+              serverRunning: isServerActive,
+              busy,
+              onStart: (model) => void handleStartTuning(model),
+              onApply: (flags) =>
+                setServerFlags((prev) => ({ ...prev, ...pickTuned(flags) })),
+              onSavePersona: handleSaveTunedPersona,
+            }}
             onOpenSetup={() => {
               setSetupDone(false);
               setActiveTab("chat");
@@ -2080,7 +2122,7 @@ function App() {
         pid={server.pid}
         port={server.port ?? DEFAULT_PORT}
         error={server.last_error}
-        busy={busy}
+        busy={locked}
         isDirty={isConfigDirty}
         logs={logs}
         logOpen={logOpen}

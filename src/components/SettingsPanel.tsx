@@ -10,6 +10,7 @@ import { PathKind } from "../lib/pickPath";
 import { getTheme, setTheme, ThemeChoice } from "../lib/theme";
 import { ParamRow } from "./ParamRow";
 import { PathInput } from "./PathInput";
+import { TuneSection, TuneSectionProps } from "./TuneSection";
 import { SamplingControlsGrid } from "./SamplingControlsGrid";
 import { Button, ConfirmButton, Section, Split, useCopied } from "./ui";
 
@@ -25,6 +26,7 @@ type SettingsPanelProps = {
   onSamplerParamChange: (key: string, value: ParamValue) => void;
   onReset: () => void;
   onOpenSetup: () => void;
+  tuning: Omit<TuneSectionProps, "modelsDir" | "modelPath" | "serverFlags">;
 };
 
 const RUNTIME_KEYS = ["models_dir", "models_max", "device"];
@@ -32,6 +34,7 @@ const COMMON_KEYS = ["ctx_size", "gpu_layers", "reasoning"];
 
 const SECTIONS = [
   ["set-program", "Program and models"],
+  ["set-tune", "Auto-tune"],
   ["set-memory", "Memory and speed"],
   ["set-command", "Launch command"],
   ["set-sampling", "Answer style"],
@@ -58,6 +61,7 @@ export function SettingsPanel({
   onSamplerParamChange,
   onReset,
   onOpenSetup,
+  tuning,
 }: SettingsPanelProps) {
   const [theme, setThemeState] = useState(getTheme);
   const [copied, copy] = useCopied();
@@ -151,6 +155,13 @@ export function SettingsPanel({
           )}
         </div>
       </Section>
+
+      <TuneSection
+        {...tuning}
+        modelsDir={String(serverFlags.models_dir ?? "")}
+        modelPath={modelPath}
+        serverFlags={serverFlags}
+      />
 
       <Section
         id="set-memory"

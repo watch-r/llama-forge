@@ -1,6 +1,6 @@
 # llama-forge
 
-> **Transparency note:** `llama-forge` is a **vibe-coded desktop app** built by **watch-r** in collaboration with AI — designed, debugged, and refined interactively using **Gemini (agy)**. Every feature exists because it solved a real daily pain point when running local GGUF models with `llama.cpp`, and the entire codebase is open, local-first, zero-telemetry, and MIT-licensed so you can inspect, trust, and edit every single line.
+> **Transparency note:** `llama-forge` is a **vibe-coded desktop app** built by **watch-r** in collaboration with AI — designed, debugged, and refined interactively using **Gemini (agy)** and **Claude (Claude Code)**. Every feature exists because it solved a real daily pain point when running local GGUF models with `llama.cpp`, and the entire codebase is open, local-first, zero-telemetry, and MIT-licensed so you can inspect, trust, and edit every single line.
 
 ---
 
@@ -25,6 +25,9 @@ Running local LLMs with `llama.cpp` gives you full privacy and control, but the 
 
 - **First-run setup**
   - Finds `llama-server` and your models folder when it can, explains what is missing when it cannot, and starts the server in one click. Reopen it any time from Settings.
+
+- **Auto-tune**
+  - Measures a model on each graphics device, shared with the processor when it does not fit, and on the processor alone. Then finds the largest context that keeps the speed. Use the result for all models or save it as a persona for one.
 
 - **Chat-first desktop workspace (light and dark)**
   - **Quick switcher** (`Ctrl+K`) for personas, models, chats, screens and server actions; `Ctrl+N` starts a chat and `Ctrl+1` to `Ctrl+5` change screens.
@@ -127,7 +130,7 @@ This repo includes [`.github/workflows/release.yml`](.github/workflows/release.y
 
 ## Author
 
-Built by **watch-r** with **Gemini (agy)**.
+Built by **watch-r** with **Gemini (agy)** and **Claude (Claude Code)**.
 
 ## License
 

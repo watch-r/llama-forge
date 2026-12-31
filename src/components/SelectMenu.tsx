@@ -11,6 +11,7 @@ type SelectMenuProps = {
   value: string;
   options: SelectMenuOption[];
   placeholder?: string;
+  disabled?: boolean;
   onChange: (value: string) => void;
 };
 
@@ -19,6 +20,7 @@ export function SelectMenu({
   value,
   options,
   placeholder = "Select",
+  disabled,
   onChange,
 }: SelectMenuProps) {
   const known = options.some((o) => o.value === value);
@@ -26,6 +28,7 @@ export function SelectMenu({
     <div className="relative">
       <select
         id={id}
+        disabled={disabled}
         value={known ? value : ""}
         onChange={(e) => onChange(e.target.value)}
         className={`${inputClass} h-9 appearance-none truncate pr-8`}

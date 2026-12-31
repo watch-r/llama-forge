@@ -176,7 +176,7 @@ fn spawn_log_reader<R: Read + Send + 'static>(app: AppHandle, stream: &'static s
     });
 }
 
-fn check_health(port: u16) -> bool {
+pub(crate) fn check_health(port: u16) -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let timeout = Duration::from_millis(800);
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, timeout) else {
@@ -200,7 +200,7 @@ fn check_health(port: u16) -> bool {
     header.starts_with("HTTP/1.1 200") || header.starts_with("HTTP/1.0 200")
 }
 
-fn terminate_child(mut child: Child) {
+pub(crate) fn terminate_child(mut child: Child) {
     let pid = child.id();
 
     #[cfg(unix)]

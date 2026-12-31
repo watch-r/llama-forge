@@ -5,11 +5,13 @@ mod mcp_manager;
 mod paths;
 mod setup;
 mod text;
+mod tuner;
 
 use llama_manager::LlamaState;
 use mcp_manager::McpState;
 use std::sync::{Arc, Mutex};
 use tauri::{Manager, RunEvent};
+use tuner::TuneState;
 use tauri_plugin_sql::{Migration, MigrationKind};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -128,10 +130,12 @@ pub fn run() {
 
     let llama_state = Arc::new(Mutex::new(LlamaState::default()));
     let mcp_state = Arc::new(Mutex::new(McpState::default()));
+    let tune_state = Arc::new(Mutex::new(TuneState::default()));
 
     let app = tauri::Builder::default()
         .manage(llama_state)
         .manage(mcp_state)
+        .manage(tune_state)
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(
@@ -145,6 +149,10 @@ pub fn run() {
             llama_manager::get_llama_status,
             llama_manager::get_runtime_defaults,
             setup::check_setup,
+            tuner::tune_devices,
+            tuner::tune_models,
+            tuner::tune_trial,
+            tuner::tune_cancel,
             mcp_manager::mcp_connect,
             mcp_manager::mcp_disconnect,
             mcp_manager::mcp_list_tools,
@@ -167,6 +175,7 @@ pub fn run() {
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
             let llama_state = app_handle.state::<Arc<Mutex<LlamaState>>>();
             llama_manager::stop_llama_server_internal(llama_state.inner());
+            tuner::stop_trial(app_handle.state::<Arc<Mutex<TuneState>>>().inner());
             let mcp_state = app_handle.state::<Arc<Mutex<McpState>>>();
             mcp_manager::disconnect_all_internal(mcp_state.inner());
         }
