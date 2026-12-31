@@ -46,6 +46,16 @@ describe("parseSettings", () => {
     expect("gone" in s.serverFlags).toBe(false);
   });
 
+  test("setup is due only on a fresh install or when left unfinished", () => {
+    expect(parseSettings(null).setupDone).toBe(false);
+    expect(parse({ binaryPath: "/opt/llama-server" }).setupDone).toBe(true);
+    expect(parse({ binaryPath: "/opt/llama-server", setupDone: false }).setupDone).toBe(false);
+  });
+
+  test("defaults do not assume one person's folders or graphics card", () => {
+    expect(parseSettings(null).serverFlags).toMatchObject({ models_dir: "~/models", device: "" });
+  });
+
   test("a system prompt is not kept without its persona", () => {
     expect(parse({ systemPrompt: "Hidden", activePersonaId: null }).systemPrompt).toBe("");
   });

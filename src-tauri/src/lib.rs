@@ -2,6 +2,7 @@ mod agent_fs;
 mod llama_manager;
 mod mcp_manager;
 mod paths;
+mod setup;
 mod text;
 
 use llama_manager::LlamaState;
@@ -142,6 +143,7 @@ pub fn run() {
             llama_manager::stop_llama_server,
             llama_manager::get_llama_status,
             llama_manager::get_runtime_defaults,
+            setup::check_setup,
             mcp_manager::mcp_connect,
             mcp_manager::mcp_disconnect,
             mcp_manager::mcp_list_tools,

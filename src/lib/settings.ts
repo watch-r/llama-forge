@@ -23,6 +23,8 @@ export type SavedSettings = {
   enabledBuiltinToolIds: string[];
   disabledMcpToolNames: string[];
   agentRootPath: string;
+  /** The setup screen was finished or skipped. */
+  setupDone: boolean;
 };
 
 type Json = Record<string, unknown>;
@@ -72,6 +74,11 @@ export function parseSettings(raw: string | null): SavedSettings {
     enabledBuiltinToolIds: asList(s.enabledBuiltinToolIds),
     disabledMcpToolNames: asList(s.disabledMcpToolNames),
     agentRootPath: asText(s.agentRootPath, ""),
+    // Settings saved before the setup screen existed belong to a working install
+    setupDone:
+      typeof s.setupDone === "boolean"
+        ? s.setupDone
+        : typeof s.binaryPath === "string",
   };
 }
 

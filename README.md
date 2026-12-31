@@ -23,6 +23,9 @@ Running local LLMs with `llama.cpp` gives you full privacy and control, but the 
   - Gracefully handles `"model is already running"` / `"not running"` responses and tilde expansion (`~/` and `~\`).
   - Uses 2026-compliant `llama.cpp` flags (`--load-mode`, `--fit`, `--flash-attn`, `--cache-type-k/v` defaulting to `q8_0`, `--device`, `--reasoning`).
 
+- **First-run setup**
+  - Finds `llama-server` and your models folder when it can, explains what is missing when it cannot, and starts the server in one click. Reopen it any time from Settings.
+
 - **Chat-first desktop workspace (light and dark)**
   - **Quick switcher** (`Ctrl+K`) for personas, models, chats, screens and server actions; `Ctrl+N` starts a chat and `Ctrl+1` to `Ctrl+5` change screens.
   - **Server bar** on every screen with status, start/stop/restart and the live log.

@@ -24,6 +24,7 @@ type SettingsPanelProps = {
   onServerFlagChange: (key: string, value: ParamValue) => void;
   onSamplerParamChange: (key: string, value: ParamValue) => void;
   onReset: () => void;
+  onOpenSetup: () => void;
 };
 
 const RUNTIME_KEYS = ["models_dir", "models_max", "device"];
@@ -56,6 +57,7 @@ export function SettingsPanel({
   onServerFlagChange,
   onSamplerParamChange,
   onReset,
+  onOpenSetup,
 }: SettingsPanelProps) {
   const [theme, setThemeState] = useState(getTheme);
   const [copied, copy] = useCopied();
@@ -123,6 +125,7 @@ export function SettingsPanel({
         id="set-program"
         title="Program and models"
         description="Where llama-server and your models live. Changes here need a server restart."
+        action={<Button onClick={onOpenSetup}>Open setup guide</Button>}
       >
         <div className="divide-y divide-line/60">
           {pathRow(

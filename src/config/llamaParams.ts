@@ -36,7 +36,7 @@ export const SERVER_STARTUP_PARAMS: LlamaParamDef[] = [
     description:
       "Folder with your .gguf files. You can then switch models without restarting the server (router mode).",
     type: "text",
-    defaultValue: "~/Projects/python_projects/models",
+    defaultValue: "~/models",
   },
   {
     key: "models_max",
@@ -57,7 +57,7 @@ export const SERVER_STARTUP_PARAMS: LlamaParamDef[] = [
     description:
       "For example Vulkan0, Vulkan1 or CUDA0. Leave empty to let llama-server choose.",
     type: "text",
-    defaultValue: "Vulkan0",
+    defaultValue: "",
   },
   {
     key: "reasoning",

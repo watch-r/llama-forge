@@ -482,7 +482,7 @@ pub fn get_runtime_defaults() -> RuntimeDefaults {
             os: "windows",
             binary_path: "llama-server.exe".to_string(),
             models_dir: "~\\models".to_string(),
-            device: "Vulkan0".to_string(),
+            device: String::new(),
         };
     }
     #[cfg(target_os = "macos")]
@@ -491,7 +491,7 @@ pub fn get_runtime_defaults() -> RuntimeDefaults {
             os: "macos",
             binary_path: "llama-server".to_string(),
             models_dir: "~/models".to_string(),
-            device: "MTL0".to_string(),
+            device: String::new(),
         };
     }
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -499,8 +499,8 @@ pub fn get_runtime_defaults() -> RuntimeDefaults {
         RuntimeDefaults {
             os: "linux",
             binary_path: "~/llama.cpp/build/bin/llama-server".to_string(),
-            models_dir: "~/Projects/python_projects/models".to_string(),
-            device: "Vulkan0".to_string(),
+            models_dir: "~/models".to_string(),
+            device: String::new(),
         }
     }
 }

@@ -107,6 +107,7 @@ import { Command, CommandPalette } from "./components/CommandPalette";
 import { LlamaStatus, LogEntry, ServerBar } from "./components/ServerBar";
 import { ToolExecutionCard } from "./components/ToolCard";
 import { shortModelName } from "./components/ModelPicker";
+import { SetupScreen } from "./components/SetupScreen";
 import { Button, Notice } from "./components/ui";
 import { McpManager } from "./components/McpManager";
 import { SkillsManager } from "./components/SkillsManager";
@@ -234,6 +235,7 @@ function App() {
   const [disabledMcpToolNames, setDisabledMcpToolNames] = useState<string[]>(
     saved.disabledMcpToolNames,
   );
+  const [setupDone, setSetupDone] = useState(saved.setupDone);
   const [agentModeEnabled, setAgentModeEnabled] = useState(false);
   const [agentRootPath, setAgentRootPath] = useState(saved.agentRootPath);
 
@@ -282,6 +284,7 @@ function App() {
       enabledBuiltinToolIds,
       disabledMcpToolNames,
       agentRootPath,
+      setupDone,
     });
   }, [
     binaryPath,
@@ -295,6 +298,7 @@ function App() {
     enabledBuiltinToolIds,
     disabledMcpToolNames,
     agentRootPath,
+    setupDone,
   ]);
 
   const activePersona = useMemo(
@@ -1787,7 +1791,24 @@ function App() {
             </div>
           )}
 
-        {activeTab === "chat" && (
+        {activeTab === "chat" && !setupDone && (
+          <SetupScreen
+            binaryPath={binaryPath}
+            modelsDir={String(serverFlags.models_dir ?? "")}
+            serverRunning={isServerActive}
+            busy={busy}
+            onBinaryPathChange={setBinaryPath}
+            onModelsDirChange={(v) => handleServerFlagChange("models_dir", v)}
+            onFinish={() => {
+              setSetupDone(true);
+              if (isServerActive) void handleRestart();
+              else void handleStart();
+            }}
+            onSkip={() => setSetupDone(true)}
+          />
+        )}
+
+        {activeTab === "chat" && setupDone && (
           <ChatWorkspace
             sessions={sessions}
             activeSessionId={activeSessionId}
@@ -1949,6 +1970,10 @@ function App() {
             onServerFlagChange={handleServerFlagChange}
             onSamplerParamChange={handleSamplerParamChange}
             onReset={handleResetSettings}
+            onOpenSetup={() => {
+              setSetupDone(false);
+              setActiveTab("chat");
+            }}
           />
         )}
         </main>
