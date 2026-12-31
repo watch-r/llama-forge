@@ -1,4 +1,13 @@
-# llama-forge
+<p align="center">
+  <img src="public/icon.svg" width="128" alt="llama-forge icon: a llama whose body is an anvil">
+</p>
+
+<h1 align="center">llama-forge</h1>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/chat-dark.png">
+  <img src="docs/screenshots/chat-light.png" alt="Chat screen with a list of chats, a reply with highlighted code, a context meter and the server bar">
+</picture>
 
 > **Transparency note:** `llama-forge` is a **vibe-coded desktop app** built by **watch-r** in collaboration with AI — designed, debugged, and refined interactively using **Gemini (agy)** and **Claude (Claude Code)**. Every feature exists because it solved a real daily pain point when running local GGUF models with `llama.cpp`, and the entire codebase is open, local-first, zero-telemetry, and MIT-licensed so you can inspect, trust, and edit every single line.
 
@@ -12,6 +21,26 @@ Running local LLMs with `llama.cpp` gives you full privacy and control, but the 
 - **No model personas:** Re-typing system prompts and sampling sliders every time you switch tasks gets old fast. **Personas** act like OpenWebUI custom models inside a single lightweight desktop app.
 - **Small-model tool spam:** Giving a 1B–4B model unnecessary tools causes hallucinated calls. Every built-in, custom HTTP, MCP, and Agent tool can be toggled individually right from the chat composer.
 - **Jinja template 400 errors:** Strict chat templates reject consecutive `user` turns or leading `assistant` replies. `llama-forge` normalizes every outgoing conversation automatically.
+
+---
+
+## Screenshots
+
+Screenshots use sample chats and files. The auto-tune speeds are real measurements of Qwen3.5-4B on an RTX 3050 Ti laptop.
+
+**See every file change before you approve it, and undo it later**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/agent-dark.png">
+  <img src="docs/screenshots/agent-light.png" alt="A file change waiting for approval, with removed and added lines marked">
+</picture>
+
+**Find the fastest settings for your graphics card**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/tune-dark.png">
+  <img src="docs/screenshots/tune-light.png" alt="Auto-tune results: the RTX 3050 Ti is best at 48 tokens per second, instead of 7.9 with the current settings">
+</picture>
 
 ---
 
